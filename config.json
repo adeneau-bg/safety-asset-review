@@ -1,16 +1,17 @@
 {
-  "droneApprovalTag": "adeneau",
+  "droneApprovalTag": "U075X393XMG",
+  "droneApprovalType": "user",
   "safetyContacts": [
-    { "label": "Georgia: Mission Critical",                     "tag": "adeneau" },
-    { "label": "Georgia: Commercial",                           "tag": "adeneau" },
-    { "label": "Georgia: Healthcare",                           "tag": "adeneau" },
-    { "label": "Georgia: Industrial",                           "tag": "adeneau" },
-    { "label": "Central: TN",                                   "tag": "adeneau" },
-    { "label": "Central: Federal",                              "tag": "adeneau" },
-    { "label": "Central: Comms / Healthcare / Corp Svcs",       "tag": "adeneau" },
-    { "label": "Central: Heavy Civil / Industrial / Aerospace", "tag": "adeneau" },
-    { "label": "Florida",                                       "tag": "adeneau" },
-    { "label": "Carolinas",                                     "tag": "adeneau" },
-    { "label": "Texas",                                         "tag": "adeneau" }
+    { "label": "Georgia: Mission Critical",                     "type": "user", "tag": "U075X393XMG" },
+    { "label": "Georgia: Commercial",                           "type": "user", "tag": "U075X393XMG" },
+    { "label": "Georgia: Healthcare",                           "type": "user", "tag": "U075X393XMG" },
+    { "label": "Georgia: Industrial",                           "type": "user", "tag": "U075X393XMG" },
+    { "label": "Central: TN",                                   "type": "user", "tag": "U075X393XMG" },
+    { "label": "Central: Federal",                              "type": "user", "tag": "U075X393XMG" },
+    { "label": "Central: Comms / Healthcare / Corp Svcs",       "type": "user", "tag": "U075X393XMG" },
+    { "label": "Central: Heavy Civil / Industrial / Aerospace", "type": "user", "tag": "U075X393XMG" },
+    { "label": "Florida",                                       "type": "user", "tag": "U075X393XMG" },
+    { "label": "Carolinas",                                     "type": "user", "tag": "U075X393XMG" },
+    { "label": "Texas",                                         "type": "user", "tag": "U075X393XMG" }
   ]
 }
