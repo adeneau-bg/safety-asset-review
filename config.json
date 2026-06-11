@@ -1,0 +1,15 @@
+{
+  "safetyContacts": [
+    { "label": "Georgia: Mission Critical",                      "tag": "georgiamcsafety" },
+    { "label": "Georgia: Commercial",                            "tag": "georgiacommsafety" },
+    { "label": "Georgia: Healthcare",                            "tag": "georgiahcsafety" },
+    { "label": "Georgia: Industrial",                            "tag": "georgiaindsafety" },
+    { "label": "Central: TN",                                    "tag": "centraltnsafety" },
+    { "label": "Central: Federal",                               "tag": "centralfedsafety" },
+    { "label": "Central: Comms / Healthcare / Corp Svcs",        "tag": "centralcommhccorpsvs" },
+    { "label": "Central: Heavy Civil / Industrial / Aerospace",  "tag": "centralhvycivilindaero" },
+    { "label": "Florida",                                        "tag": "floridasafety" },
+    { "label": "Carolinas",                                      "tag": "carolinassafety" },
+    { "label": "Texas",                                          "tag": "texassafety" }
+  ]
+}
