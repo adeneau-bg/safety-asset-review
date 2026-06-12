@@ -33,6 +33,209 @@ app.command('/safety-approve', async ({ ack, body, client }) => {
   });
 });
 
+// ─── OPEN APPROVAL COMMENT MODAL ─────────────────────────────────────────────
+app.action(/^(approved|not_approved|drone_approved|drone_not_approved)$/, async ({ ack, body, action, client }) => {
+  await ack();
+
+  const actionId    = action.action_id;
+  const channelId   = body.channel.id;
+  const messageTs   = body.message.ts;
+// Always fetch fresh metadata from channel buttons message
+  let metadata = body.message.metadata?.event_payload;
+  
+  // If metadata is missing (e.g. after first approval stripped it), 
+  // look it up from the safety review channel
+  if (!metadata) {
+    try {
+      const freshMsg = await client.conversations.history({
+        channel: body.channel.id,
+        latest: body.message.ts,
+        limit: 1,
+        inclusive: true,
+      });
+      metadata = freshMsg.messages?.[0]?.metadata?.event_payload;
+    } catch (err) {
+      console.error('Failed to fetch fresh metadata:', err);
+    }
+  }
+
+  const titles = {
+    approved:          { title: '✅ Approve',        label: 'Approving these assets. Add an optional comment:' },
+    not_approved:      { title: '❌ Reject',          label: 'Rejecting these assets. Add an optional comment:' },
+    drone_approved:    { title: '🚁 Drone Approve',  label: 'Approving drone content. Add an optional comment:' },
+    drone_not_approved:{ title: '❌ Drone Reject',   label: 'Rejecting drone content. Add an optional comment:' },
+  };
+
+  const { title, label } = titles[actionId];
+  console.log('Opening approval modal for action:', actionId);
+  console.log('Metadata from message:', JSON.stringify(metadata, null, 2));
+
+  await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'approval_comment_submit',
+      private_metadata: JSON.stringify({
+        action_id: actionId,
+        channel_id: channelId,
+        message_ts: messageTs,
+        original_metadata: metadata,
+      }),
+      title: { type: 'plain_text', text: title },
+      submit: { type: 'plain_text', text: 'Confirm' },
+      close: { type: 'plain_text', text: 'Cancel' },
+      blocks: [
+        {
+          type: 'input',
+          block_id: 'comment_block',
+          optional: actionId === 'approved' || actionId === 'drone_approved',
+          label: { type: 'plain_text', text: label },
+          element: {
+            type: 'plain_text_input',
+            action_id: 'comment_input',
+            multiline: true,
+            placeholder: { type: 'plain_text', text: actionId === 'approved' || actionId === 'drone_approved' ? 'Optional comment...' : 'Required — please explain why these assets were not approved.' },
+          },
+        },
+      ],
+    },
+  });
+});
+
+// ─── HANDLE APPROVAL COMMENT MODAL SUBMISSION ────────────────────────────────
+app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
+  await ack();
+
+  const reviewer  = body.user.id;
+  const comment   = view.state.values.comment_block?.comment_input?.value || null;
+  const private_metadata = JSON.parse(view.private_metadata);
+  const { action_id, channel_id, message_ts, original_metadata } = private_metadata;
+
+  const submitterId   = original_metadata?.submitter_id;
+  const projectName   = original_metadata?.project_name || 'your project';
+  const metaChannelId = original_metadata?.channel_id;
+  const metaChannelTs = original_metadata?.channel_ts;
+  const dms           = original_metadata?.dms || [];
+
+  let statusText, dmText, blockId, statusKey;
+
+  if (action_id === 'approved') {
+    blockId    = 'action_buttons';
+    statusKey  = 'approval_status';
+    statusText = `✅ *APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText     = `✅ Your submission for *${projectName}* was *approved* by <@${reviewer}>.${comment ? `\n💬 _${comment}_` : ''}`;
+  } else if (action_id === 'not_approved') {
+    blockId    = 'action_buttons';
+    statusKey  = 'approval_status';
+    statusText = `❌ *NOT APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText     = `❌ Your submission for *${projectName}* was *not approved* by <@${reviewer}>. Please review.${comment ? `\n💬 _${comment}_` : ''}`;
+  } else if (action_id === 'drone_approved') {
+    blockId    = 'drone_action_buttons';
+    statusKey  = 'drone_approval_status';
+    statusText = `🚁 *DRONE APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText     = `🚁 Your submission for *${projectName}* received *drone approval* from <@${reviewer}>.${comment ? `\n💬 _${comment}_` : ''}`;
+  } else {
+    blockId    = 'drone_action_buttons';
+    statusKey  = 'drone_approval_status';
+    statusText = `❌ *DRONE NOT APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText     = `❌ Your submission for *${projectName}* was *rejected for drone content* by <@${reviewer}>. Please review.${comment ? `\n💬 _${comment}_` : ''}`;
+  }
+
+  // Always fetch the channel buttons message to get the authoritative metadata + DM list
+  let authoritativeDms = dms;
+  let authoritativeMetadata = original_metadata;
+
+  if (metaChannelId && metaChannelTs) {
+    try {
+      const channelMsg = await client.conversations.history({
+        channel: metaChannelId,
+        latest: metaChannelTs,
+        limit: 1,
+        inclusive: true,
+      });
+      console.log('Raw channel message metadata:', JSON.stringify(channelMsg.messages?.[0]?.metadata, null, 2));
+      if (channelMsg.messages?.[0]?.metadata?.event_payload) {
+        authoritativeMetadata = channelMsg.messages[0].metadata.event_payload;
+        authoritativeDms = authoritativeMetadata.dms || [];
+      }
+    } catch (err) {
+      console.error('Failed to fetch authoritative metadata:', err);
+    }
+  }
+
+  const updateMessage = async (channel, ts, existingBlocks, metadataToPreserve) => {
+    const updated = existingBlocks.filter(b => b.block_id !== blockId && b.block_id !== statusKey);
+    updated.push({
+      type: 'section',
+      block_id: statusKey,
+      text: { type: 'mrkdwn', text: statusText },
+    });
+    const updatePayload = { channel, ts, blocks: updated, text: statusText };
+    // Always use the authoritative metadata to prevent Slack stripping event_payload
+    if (authoritativeMetadata) {
+      updatePayload.metadata = {
+        event_type: channel === metaChannelId ? 'safety_review' : 'safety_review_dm',
+        event_payload: authoritativeMetadata,
+      };
+    }
+    await client.chat.update(updatePayload);
+  };
+
+  // Update the clicked message (channel or DM)
+  try {
+    const clickedMsg = await client.conversations.history({
+      channel: channel_id,
+      latest: message_ts,
+      limit: 1,
+      inclusive: true,
+    });
+    if (clickedMsg.messages?.[0]) {
+      await updateMessage(channel_id, message_ts, clickedMsg.messages[0].blocks || [], clickedMsg.messages[0].metadata);
+    }
+  } catch (err) {
+    console.error('Failed to update clicked message:', err);
+  }
+
+  // If clicked from DM, also update the channel message
+  if (metaChannelId && metaChannelTs && channel_id !== metaChannelId) {
+    try {
+      const channelMsg = await client.conversations.history({
+        channel: metaChannelId,
+        latest: metaChannelTs,
+        limit: 1,
+        inclusive: true,
+      });
+      if (channelMsg.messages?.[0]) {
+        await updateMessage(metaChannelId, metaChannelTs, channelMsg.messages[0].blocks || [], channelMsg.messages[0].metadata);
+      }
+    } catch (err) {
+      console.error('Failed to update channel message:', err);
+    }
+  }
+
+  // Update all other DM messages using authoritative list
+  for (const { dmChannelId, ts } of authoritativeDms) {
+    if (channel_id === dmChannelId && message_ts === ts) continue;
+    try {
+      const dmMsg = await client.conversations.history({
+        channel: dmChannelId,
+        latest: ts,
+        limit: 1,
+        inclusive: true,
+      });
+      if (dmMsg.messages?.[0]) {
+        await updateMessage(dmChannelId, ts, dmMsg.messages[0].blocks || [], dmMsg.messages[0].metadata);
+      }
+    } catch (err) {
+      console.error(`Failed to update DM for ${dmChannelId}:`, err);
+    }
+  }
+
+  if (submitterId) {
+    await client.chat.postMessage({ channel: submitterId, text: dmText });
+  }
+});
+
 // ─── HANDLE MODAL SUBMISSION ─────────────────────────────────────────────────
 app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   await ack();
@@ -185,10 +388,6 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     blocks: hasMedia
       ? buildButtonBlocks(isDrone)
       : [...headerAndDetailBlocks(), ...buildButtonBlocks(isDrone)],
-    metadata: {
-      event_type: 'safety_review',
-      event_payload: { submitter_id: submitter, channel_id: channelId, channel_ts: '', dms: [] },
-    },
   });
 
   const channelTs = channelButtonsMsg.ts;
@@ -199,7 +398,6 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 
   for (const userId of userIdsToDM) {
     try {
-      // Get the DM channel ID (D...) for this user
       const dmChannelResult = await client.conversations.open({ users: userId });
       const dmChannelId = dmChannelResult.channel.id;
 
@@ -229,30 +427,12 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
           channel: dmChannelId,
           text: 'Awaiting your approval...',
           blocks: buildButtonBlocks(isDrone),
-          metadata: {
-            event_type: 'safety_review_dm',
-            event_payload: {
-              submitter_id: submitter,
-              channel_id: channelId,
-              channel_ts: channelTs,
-              dms: [],
-            },
-          },
         });
       } else {
         dmButtonsMsg = await client.chat.postMessage({
           channel: dmChannelId,
           text: 'Awaiting your approval...',
           blocks: [...headerAndDetailBlocks(), ...buildButtonBlocks(isDrone)],
-          metadata: {
-            event_type: 'safety_review_dm',
-            event_payload: {
-              submitter_id: submitter,
-              channel_id: channelId,
-              channel_ts: channelTs,
-              dms: [],
-            },
-          },
         });
       }
 
@@ -263,9 +443,16 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     }
   }
 
-  // ── Update all messages with full dm records ────────────────────────────
+  // ── Update all messages with full metadata ──────────────────────────────
 
-  // Update channel message metadata with all DM timestamps
+  const fullPayload = {
+    submitter_id: submitter,
+    project_name: projectName,
+    channel_id: channelId,
+    channel_ts: channelTs,
+    dms: dmRecords,
+  };
+
   await client.chat.update({
     channel: channelId,
     ts: channelTs,
@@ -275,11 +462,10 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     text: hasMedia ? 'Awaiting approval...' : '📋 Safety Review Request',
     metadata: {
       event_type: 'safety_review',
-      event_payload: { submitter_id: submitter, channel_id: channelId, channel_ts: channelTs, dms: dmRecords },
+      event_payload: fullPayload,
     },
   });
 
-  // Update each DM message metadata with all DM timestamps
   for (const { dmChannelId, ts } of dmRecords) {
     try {
       await client.chat.update({
@@ -291,12 +477,7 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
         text: 'Awaiting your approval...',
         metadata: {
           event_type: 'safety_review_dm',
-          event_payload: {
-            submitter_id: submitter,
-            channel_id: channelId,
-            channel_ts: channelTs,
-            dms: dmRecords,
-          },
+          event_payload: fullPayload,
         },
       });
     } catch (err) {
@@ -308,102 +489,6 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     channel: submitter,
     text: `✅ Your safety review request has been submitted! You'll be notified here when it's reviewed.`,
   });
-});
-
-// ─── SHARED APPROVAL HANDLER ──────────────────────────────────────────────────
-async function handleApproval({ ack, body, action, client, blockId, statusKey }) {
-  await ack();
-
-  const reviewer       = body.user.id;
-  const originalBlocks = body.message.blocks;
-  const metadata       = body.message.metadata?.event_payload;
-  const submitterId    = metadata?.submitter_id;
-  const channelId      = metadata?.channel_id;
-  const channelTs      = metadata?.channel_ts;
-  const dms            = metadata?.dms || [];
-
-  let statusText, dmText;
-  if (action.action_id === 'approved') {
-    statusText = `✅ *APPROVED* by <@${reviewer}>`;
-    dmText     = `✅ Your safety asset submission was *approved* by <@${reviewer}>.`;
-  } else if (action.action_id === 'not_approved') {
-    statusText = `❌ *NOT APPROVED* by <@${reviewer}>`;
-    dmText     = `❌ Your safety asset submission was *not approved* by <@${reviewer}>. Please review.`;
-  } else if (action.action_id === 'drone_approved') {
-    statusText = `🚁 *DRONE APPROVED* by <@${reviewer}>`;
-    dmText     = `🚁 Your safety asset submission received *drone approval* from <@${reviewer}>.`;
-  } else {
-    statusText = `❌ *DRONE NOT APPROVED* by <@${reviewer}>`;
-    dmText     = `❌ Your safety asset submission was *rejected for drone content* by <@${reviewer}>. Please review.`;
-  }
-
-  const updateMessage = async (channel, ts, existingBlocks, existingMetadata) => {
-    const updated = existingBlocks.filter(b => b.block_id !== blockId);
-    updated.push({
-      type: 'section',
-      block_id: statusKey,
-      text: { type: 'mrkdwn', text: statusText },
-    });
-    await client.chat.update({
-      channel,
-      ts,
-      blocks: updated,
-      text: statusText,
-      metadata: existingMetadata,
-    });
-  };
-
-  // Update the message that was clicked
-  await updateMessage(body.channel.id, body.message.ts, originalBlocks, body.message.metadata);
-
-  // Update channel message if clicked from DM
-  if (channelId && channelTs && body.channel.id !== channelId) {
-    try {
-      const channelMsg = await client.conversations.history({
-        channel: channelId,
-        latest: channelTs,
-        limit: 1,
-        inclusive: true,
-      });
-      if (channelMsg.messages?.[0]) {
-        await updateMessage(channelId, channelTs, channelMsg.messages[0].blocks || [], channelMsg.messages[0].metadata);
-      }
-    } catch (err) {
-      console.error('Failed to update channel message:', err);
-    }
-  }
-
-  // Update all other DM messages using dmChannelId
-  for (const { dmChannelId, ts } of dms) {
-    if (body.channel.id === dmChannelId && body.message.ts === ts) continue;
-    try {
-      const dmMsg = await client.conversations.history({
-        channel: dmChannelId,
-        latest: ts,
-        limit: 1,
-        inclusive: true,
-      });
-      if (dmMsg.messages?.[0]) {
-        await updateMessage(dmChannelId, ts, dmMsg.messages[0].blocks || [], dmMsg.messages[0].metadata);
-      }
-    } catch (err) {
-      console.error(`Failed to update DM for ${dmChannelId}:`, err);
-    }
-  }
-
-  if (submitterId) {
-    await client.chat.postMessage({ channel: submitterId, text: dmText });
-  }
-}
-
-// ─── HANDLE PHOTO/VIDEO APPROVAL BUTTONS ─────────────────────────────────────
-app.action(/^(approved|not_approved)$/, async (args) => {
-  await handleApproval({ ...args, blockId: 'action_buttons', statusKey: 'approval_status' });
-});
-
-// ─── HANDLE DRONE APPROVAL BUTTONS ───────────────────────────────────────────
-app.action(/^(drone_approved|drone_not_approved)$/, async (args) => {
-  await handleApproval({ ...args, blockId: 'drone_action_buttons', statusKey: 'drone_approval_status' });
 });
 
 // ─── TAG FORMATTER ────────────────────────────────────────────────────────────
@@ -522,23 +607,11 @@ function buildButtonBlocks(isDrone) {
           type: 'button',
           action_id: 'approved',
           text: { type: 'plain_text', text: '✅ Approve', emoji: true },
-          confirm: {
-            title: { type: 'plain_text', text: 'Confirm Approval' },
-            text: { type: 'mrkdwn', text: 'Mark these assets as *approved*?' },
-            confirm: { type: 'plain_text', text: 'Yes, approve' },
-            deny: { type: 'plain_text', text: 'Cancel' },
-          },
         },
         {
           type: 'button',
           action_id: 'not_approved',
           text: { type: 'plain_text', text: '❌ Reject', emoji: true },
-          confirm: {
-            title: { type: 'plain_text', text: 'Confirm Rejection' },
-            text: { type: 'mrkdwn', text: 'Mark these assets as *not approved*?' },
-            confirm: { type: 'plain_text', text: 'Yes, reject' },
-            deny: { type: 'plain_text', text: 'Cancel' },
-          },
         },
       ],
     },
@@ -553,23 +626,11 @@ function buildButtonBlocks(isDrone) {
           type: 'button',
           action_id: 'drone_approved',
           text: { type: 'plain_text', text: '🚁 Drone Approve', emoji: true },
-          confirm: {
-            title: { type: 'plain_text', text: 'Confirm Drone Approval' },
-            text: { type: 'mrkdwn', text: 'Mark drone content as *approved*?' },
-            confirm: { type: 'plain_text', text: 'Yes, approve' },
-            deny: { type: 'plain_text', text: 'Cancel' },
-          },
         },
         {
           type: 'button',
           action_id: 'drone_not_approved',
           text: { type: 'plain_text', text: '❌ Drone Reject', emoji: true },
-          confirm: {
-            title: { type: 'plain_text', text: 'Confirm Drone Rejection' },
-            text: { type: 'mrkdwn', text: 'Mark drone content as *not approved*?' },
-            confirm: { type: 'plain_text', text: 'Yes, reject' },
-            deny: { type: 'plain_text', text: 'Cancel' },
-          },
         },
       ],
     });
