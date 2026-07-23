@@ -33,6 +33,110 @@ app.command('/safety-approve', async ({ ack, body, client }) => {
   });
 });
 
+// ─── HANDLE CANCEL BUTTON ────────────────────────────────────────────────────
+app.action('cancel_submission', async ({ ack, body, client }) => {
+  await ack();
+
+  const reviewer = body.user.id;
+  const metadata = body.message.metadata?.event_payload;
+
+  if (!metadata) {
+    await client.chat.postEphemeral({
+      channel: body.channel.id,
+      user: reviewer,
+      text: '⛔ Could not find submission data to cancel.',
+    });
+    return;
+  }
+
+  if (reviewer !== metadata.submitter_id) {
+    await client.chat.postEphemeral({
+      channel: body.channel.id,
+      user: reviewer,
+      text: '⛔ Only the person who submitted this request can cancel it.',
+    });
+    return;
+  }
+
+  await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'cancel_confirm_submit',
+      private_metadata: JSON.stringify(metadata),
+      title: { type: 'plain_text', text: '🚫 Cancel Submission' },
+      submit: { type: 'plain_text', text: 'Yes, cancel it' },
+      close: { type: 'plain_text', text: 'Go back' },
+      blocks: [
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: `Are you sure you want to cancel the submission for *${metadata.project_name}*? This cannot be undone.` },
+        },
+      ],
+    },
+  });
+});
+
+// ─── HANDLE CANCEL CONFIRMATION ──────────────────────────────────────────────
+app.view('cancel_confirm_submit', async ({ ack, body, view, client }) => {
+  await ack();
+
+  const metadata = JSON.parse(view.private_metadata);
+  const { submitter_id, project_name, channel_id, channel_ts, channel_messages, dms } = metadata;
+
+  console.log(`🚫 Submission cancelled: "${project_name}" by ${submitter_id}`);
+
+  // Delete all channel messages
+  if (channel_messages) {
+    for (const ts of channel_messages) {
+      try {
+        await client.chat.delete({ channel: channel_id, ts });
+      } catch (err) {
+        console.error(`Failed to delete channel message ${ts}:`, err);
+      }
+    }
+  } else if (channel_ts) {
+    // Fallback for older submissions that only stored buttons ts
+    try {
+      await client.chat.delete({ channel: channel_id, ts: channel_ts });
+    } catch (err) {
+      console.error(`Failed to delete channel buttons message:`, err);
+    }
+  }
+
+  // Delete all DM messages
+  for (const { dmChannelId, messages } of dms) {
+    if (messages) {
+      for (const ts of messages) {
+        try {
+          await client.chat.delete({ channel: dmChannelId, ts });
+        } catch (err) {
+          console.error(`Failed to delete DM message ${ts} in ${dmChannelId}:`, err);
+        }
+      }
+    }
+  }
+
+  // Update submitter confirmation DM to show cancelled
+  if (metadata.confirm_dm_channel && metadata.confirm_dm_ts) {
+    try {
+      await client.chat.update({
+        channel: metadata.confirm_dm_channel,
+        ts: metadata.confirm_dm_ts,
+        text: `🚫 Your safety review request for *${project_name}* has been cancelled.`,
+        blocks: [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: `🚫 Your safety review request for *${project_name}* has been cancelled.` },
+          },
+        ],
+      });
+    } catch (err) {
+      console.error('Failed to update confirmation DM:', err);
+    }
+  }
+});
+
 // ─── OPEN APPROVAL COMMENT MODAL ─────────────────────────────────────────────
 app.action(/^(approved|not_approved|drone_approved|drone_not_approved)$/, async ({ ack, body, action, client }) => {
   await ack();
@@ -40,12 +144,48 @@ app.action(/^(approved|not_approved|drone_approved|drone_not_approved)$/, async 
   const actionId  = action.action_id;
   const channelId = body.channel.id;
   const messageTs = body.message.ts;
+  const reviewer  = body.user.id;
+
+  // ── Build authorized user list from config ────────────────────────────
+  const authorizedUsers = new Set();
+
+  for (const contact of config.safetyContacts) {
+    if (contact.type === 'user') {
+      authorizedUsers.add(contact.tag);
+    } else if (contact.type === 'usergroup') {
+      try {
+        const result = await client.usergroups.users.list({ usergroup: contact.tag });
+        for (const userId of result.users) authorizedUsers.add(userId);
+      } catch (err) {
+        console.error(`Failed to expand usergroup ${contact.tag}:`, err);
+      }
+    }
+  }
+
+  if (config.droneApprovalType === 'user') {
+    authorizedUsers.add(config.droneApprovalTag);
+  } else if (config.droneApprovalType === 'usergroup') {
+    try {
+      const result = await client.usergroups.users.list({ usergroup: config.droneApprovalTag });
+      for (const userId of result.users) authorizedUsers.add(userId);
+    } catch (err) {
+      console.error(`Failed to expand drone usergroup:`, err);
+    }
+  }
+
+  if (!authorizedUsers.has(reviewer)) {
+    console.log(`⛔ Unauthorized approval attempt by ${reviewer}`);
+    await client.chat.postEphemeral({
+      channel: channelId,
+      user: reviewer,
+      text: `⛔ You're not authorized to approve or reject safety asset submissions.`,
+    });
+    return;
+  }
 
   // Always fetch fresh metadata from channel buttons message
   let metadata = body.message.metadata?.event_payload;
 
-  // If metadata is missing (e.g. after first approval stripped it),
-  // look it up from the safety review channel
   if (!metadata) {
     try {
       const freshMsg = await client.conversations.history({
@@ -68,7 +208,7 @@ app.action(/^(approved|not_approved|drone_approved|drone_not_approved)$/, async 
   };
 
   const { title, label } = titles[actionId];
-  console.log(`🔔 ${body.user.id} opening ${actionId} modal`);
+  console.log(`🔔 ${reviewer} opening ${actionId} modal`);
 
   await client.views.open({
     trigger_id: body.trigger_id,
@@ -143,7 +283,6 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
 
   console.log(`${statusText.split('\n')[0]} — project: ${projectName} — reviewer: ${reviewer}`);
 
-  // Always fetch the channel buttons message to get the authoritative metadata + DM list
   let authoritativeDms      = dms;
   let authoritativeMetadata = original_metadata;
 
@@ -181,7 +320,6 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
     await client.chat.update(updatePayload);
   };
 
-  // Update the clicked message (channel or DM)
   try {
     const clickedMsg = await client.conversations.history({
       channel: channel_id,
@@ -196,7 +334,6 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
     console.error('Failed to update clicked message:', err);
   }
 
-  // If clicked from DM, also update the channel message
   if (metaChannelId && metaChannelTs && channel_id !== metaChannelId) {
     try {
       const channelMsg = await client.conversations.history({
@@ -213,7 +350,6 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
     }
   }
 
-  // Update all other DM messages using authoritative list
   for (const { dmChannelId, ts } of authoritativeDms) {
     if (channel_id === dmChannelId && message_ts === ts) continue;
     try {
@@ -238,20 +374,36 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
 
 // ─── HANDLE MODAL SUBMISSION ─────────────────────────────────────────────────
 app.view('safety_review_submit', async ({ ack, body, view, client }) => {
-  await ack();
-
   const values    = view.state.values;
   const submitter = body.user.id;
+
+  const safetyGroups  = values.safety_contact_block?.safety_contact_input?.selected_options || [];
+  const isDrone       = values.drone_block.drone_input.selected_options?.length > 0;
+  const assetLink     = values.link_block.link_input.value;
+  const uploadedFiles = values.file_block?.file_input?.files || [];
+
+  const errors = {};
+
+  if (safetyGroups.length === 0 && !isDrone) {
+    errors.safety_contact_block = 'Please select at least one safety contact, or check Drone Content.';
+  }
+
+  if (!assetLink && uploadedFiles.length === 0) {
+    errors.link_block = 'Please provide a link or upload at least one photo or video.';
+  }
+
+  if (Object.keys(errors).length > 0) {
+    await ack({ response_action: 'errors', errors });
+    return;
+  }
+
+  await ack();
 
   const projectName   = values.project_block.project_input.value;
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 
   const deadline      = values.deadline_block.deadline_input.selected_date;
-  const safetyGroups  = values.safety_contact_block?.safety_contact_input?.selected_options || [];
-  const isDrone       = values.drone_block.drone_input.selected_options?.length > 0;
   const useCase       = values.use_case_block?.use_case_input?.value || null;
-  const assetLink     = values.link_block.link_input.value;
-  const uploadedFiles = values.file_block?.file_input?.files || [];
 
   // ── Shared message helpers ──────────────────────────────────────────────
 
@@ -362,25 +514,30 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 
   // ── Post to channel ─────────────────────────────────────────────────────
 
+  const channelMessages = [];
+
   if (hasMedia) {
     const channelBlocks = [...headerAndDetailBlocks()];
     if (assetLink) {
       channelBlocks.push({ type: 'section', text: { type: 'mrkdwn', text: assetLink } });
     }
-    await client.chat.postMessage({
+    const detailsMsg = await client.chat.postMessage({
       channel: channelId,
       text: '📋 Safety Review Request',
       blocks: channelBlocks,
       unfurl_links: true,
       unfurl_media: true,
     });
+    channelMessages.push(detailsMsg.ts);
+
     if (uploadedFiles.length > 0) {
-      await client.chat.postMessage({
+      const filesMsg = await client.chat.postMessage({
         channel: channelId,
         text: fileLinks(),
         unfurl_links: true,
         unfurl_media: true,
       });
+      channelMessages.push(filesMsg.ts);
     }
   }
 
@@ -391,7 +548,7 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
       ? buildButtonBlocks(isDrone)
       : [...headerAndDetailBlocks(), ...buildButtonBlocks(isDrone)],
   });
-
+  channelMessages.push(channelButtonsMsg.ts);
   const channelTs = channelButtonsMsg.ts;
 
   // ── Send DMs and collect timestamps ────────────────────────────────────
@@ -402,48 +559,77 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     try {
       const dmChannelResult = await client.conversations.open({ users: userId });
       const dmChannelId = dmChannelResult.channel.id;
-
-      let dmButtonsMsg;
+      const dmMessages = [];
 
       if (hasMedia) {
         const dmBlocks = [...headerAndDetailBlocks()];
         if (assetLink) {
           dmBlocks.push({ type: 'section', text: { type: 'mrkdwn', text: assetLink } });
         }
-        await client.chat.postMessage({
+        const dmDetailsMsg = await client.chat.postMessage({
           channel: dmChannelId,
           text: '📋 Safety Review Request',
           blocks: dmBlocks,
           unfurl_links: true,
           unfurl_media: true,
         });
+        dmMessages.push(dmDetailsMsg.ts);
+
         if (uploadedFiles.length > 0) {
-          await client.chat.postMessage({
+          const dmFilesMsg = await client.chat.postMessage({
             channel: dmChannelId,
             text: fileLinks(),
             unfurl_links: true,
             unfurl_media: true,
           });
+          dmMessages.push(dmFilesMsg.ts);
         }
-        dmButtonsMsg = await client.chat.postMessage({
+
+        const dmButtonsMsg = await client.chat.postMessage({
           channel: dmChannelId,
           text: 'Awaiting your approval...',
           blocks: buildButtonBlocks(isDrone),
         });
+        dmMessages.push(dmButtonsMsg.ts);
       } else {
-        dmButtonsMsg = await client.chat.postMessage({
+        const dmButtonsMsg = await client.chat.postMessage({
           channel: dmChannelId,
           text: 'Awaiting your approval...',
           blocks: [...headerAndDetailBlocks(), ...buildButtonBlocks(isDrone)],
         });
+        dmMessages.push(dmButtonsMsg.ts);
       }
 
-      dmRecords.push({ dmChannelId, ts: dmButtonsMsg.ts });
+      dmRecords.push({ dmChannelId, ts: dmMessages[dmMessages.length - 1], messages: dmMessages });
 
     } catch (err) {
       console.error(`Failed to DM user ${userId}:`, err);
     }
   }
+
+  // ── Send submitter confirmation DM with cancel button ──────────────────
+
+  const confirmMsg = await client.chat.postMessage({
+    channel: submitter,
+    text: `✅ Your safety review request has been submitted! You'll be notified here when it's reviewed.`,
+    blocks: [
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: `✅ Your safety review request for *${projectName}* has been submitted! You'll be notified here when it's reviewed.` },
+      },
+      {
+        type: 'actions',
+        elements: [
+          {
+            type: 'button',
+            action_id: 'cancel_submission',
+            text: { type: 'plain_text', text: '🚫 Cancel Submission', emoji: true },
+            style: 'danger',
+          },
+        ],
+      },
+    ],
+  });
 
   // ── Update all messages with full metadata ──────────────────────────────
 
@@ -452,6 +638,9 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     project_name: projectName,
     channel_id: channelId,
     channel_ts: channelTs,
+    channel_messages: channelMessages,
+    confirm_dm_channel: confirmMsg.channel,
+    confirm_dm_ts: confirmMsg.ts,
     dms: dmRecords,
   };
 
@@ -487,9 +676,32 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     }
   }
 
-  await client.chat.postMessage({
-    channel: submitter,
-    text: `✅ Your safety review request has been submitted! You'll be notified here when it's reviewed.`,
+  // Update cancel button metadata
+  await client.chat.update({
+    channel: confirmMsg.channel,
+    ts: confirmMsg.ts,
+    blocks: [
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: `✅ Your safety review request for *${projectName}* has been submitted! You'll be notified here when it's reviewed.` },
+      },
+      {
+        type: 'actions',
+        elements: [
+          {
+            type: 'button',
+            action_id: 'cancel_submission',
+            text: { type: 'plain_text', text: '🚫 Cancel Submission', emoji: true },
+            style: 'danger',
+          },
+        ],
+      },
+    ],
+    text: `✅ Your safety review request for *${projectName}* has been submitted!`,
+    metadata: {
+      event_type: 'safety_review_cancel',
+      event_payload: fullPayload,
+    },
   });
 });
 
@@ -643,6 +855,9 @@ function buildButtonBlocks(isDrone) {
 
 // ─── START ────────────────────────────────────────────────────────────────────
 (async () => {
+  console.log('Starting...');
+  console.time('startup');
   await app.start();
+  console.timeEnd('startup');
   console.log('⚡ Safety Asset Review bot is running');
 })();
