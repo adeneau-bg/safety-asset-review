@@ -405,6 +405,7 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 
   // Fire off to background processor and return immediately
+  console.log('Firing process-submission request to:', `${process.env.APP_URL}/api/process-submission`);
   axios.post(
     `${process.env.APP_URL}/api/process-submission`,
     {
