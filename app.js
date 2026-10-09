@@ -855,9 +855,4 @@ function buildButtonBlocks(isDrone) {
 }
 
 // ─── START ────────────────────────────────────────────────────────────────────
-(async () => {
-  await app.start(process.env.PORT || 3000);
-  console.log('⚡ Safety Asset Review bot is running');
-})();
-
 module.exports = receiver.app;
