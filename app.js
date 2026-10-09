@@ -2,6 +2,10 @@ const config = require('./config.json');
 const { App, ExpressReceiver } = require('@slack/bolt');
 const axios = require('axios');
 
+const receiver = new ExpressReceiver({
+  signingSecret: process.env.SLACK_SIGNING_SECRET,
+});
+
 receiver.router.get('/test', (req, res) => {
   res.send('Bot is alive!');
 });
