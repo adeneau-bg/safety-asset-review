@@ -1,13 +1,14 @@
-require('dotenv').config();
 const config = require('./config.json');
-const { App } = require('@slack/bolt');
+const { App, ExpressReceiver } = require('@slack/bolt');
 const axios = require('axios');
+
+const receiver = new ExpressReceiver({
+  signingSecret: process.env.SLACK_SIGNING_SECRET,
+});
 
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
-  appToken: process.env.SLACK_APP_TOKEN,
-  signingSecret: process.env.SLACK_SIGNING_SECRET,
-  socketMode: true,
+  receiver,
 });
 
 // ─── OPEN MODAL WHEN BUTTON IS CLICKED ──────────────────────────────────────
@@ -855,9 +856,8 @@ function buildButtonBlocks(isDrone) {
 
 // ─── START ────────────────────────────────────────────────────────────────────
 (async () => {
-  console.log('Starting...');
-  console.time('startup');
-  await app.start();
-  console.timeEnd('startup');
+  await app.start(process.env.PORT || 3000);
   console.log('⚡ Safety Asset Review bot is running');
 })();
+
+module.exports = receiver.app;
