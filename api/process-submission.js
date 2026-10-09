@@ -2,6 +2,10 @@ const config = require('../config.json');
 const { WebClient } = require('@slack/web-api');
 
 module.exports = async (req, res) => {
+  // Parse body if needed
+  if (typeof req.body === 'string') {
+    req.body = JSON.parse(req.body);
+  }
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
   if (req.headers['x-internal-secret'] !== process.env.INTERNAL_SECRET) {
