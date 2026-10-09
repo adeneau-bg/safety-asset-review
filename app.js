@@ -404,6 +404,13 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 
   await ack();
 
+  // Run the rest asynchronously so Slack doesn't time out
+  setImmediate(async () => {
+    try {    } catch (err) {
+      console.error('Submission handler error:', err);
+    }
+  });
+
   const projectName   = values.project_block.project_input.value;
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 
