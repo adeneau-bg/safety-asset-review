@@ -26,7 +26,7 @@ app.action(/^contact_\d+$/, async ({ ack }) => {
 });
 
 // ─── SLASH COMMAND ───────────────────────────────────────────────────────────
-app.command('/safety-approve', async ({ ack, body, client }) => {
+app.command('/safetyapprove', async ({ ack, body, client }) => {
   await ack();
   await client.views.open({
     trigger_id: body.trigger_id,
