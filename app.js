@@ -396,21 +396,15 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     return;
   }
 
-  await ack();
-
   const projectName   = values.project_block.project_input.value;
   const deadline      = values.deadline_block.deadline_input.selected_date;
   const useCase       = values.use_case_block?.use_case_input?.value || null;
 
-  console.log(`📋 New submission: "${projectName}" from ${submitter}`);
-
-  // Save to database
+  // Save to database BEFORE ack
   console.log('Attempting database save...');
-  console.log('DATABASE_URL exists:', !!process.env.DATABASE_URL);
   try {
     const { neon } = require('@neondatabase/serverless');
     const sql = neon(process.env.DATABASE_URL);
-    console.log('Neon client created, running insert...');
     await sql`
       INSERT INTO submissions (
         submitter_id, project_name, deadline, safety_groups,
@@ -423,8 +417,10 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     console.log(`✅ Submission saved to database: "${projectName}"`);
   } catch (err) {
     console.error('Database save failed:', err.message);
-    console.error('Stack:', err.stack);
   }
+
+  await ack();
+  console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 });
 
 // ─── TAG FORMATTER ────────────────────────────────────────────────────────────
