@@ -404,22 +404,23 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 
-  // Fire off to background processor and return immediately
-  console.log('Firing process-submission request to:', `${process.env.APP_URL}/api/process-submission`);
-  axios.post(
-    `${process.env.APP_URL}/api/process-submission`,
-    {
-      submitter,
-      projectName,
-      deadline,
-      safetyGroups,
-      isDrone,
-      useCase,
-      assetLink,
-      uploadedFiles,
-    },
-    { headers: { 'x-internal-secret': process.env.INTERNAL_SECRET } }
-  ).catch(err => console.error('Failed to trigger process-submission:', err));
+  // Save to database
+  try {
+    const { neon } = require('@neondatabase/serverless');
+    const sql = neon(process.env.DATABASE_URL);
+    await sql`
+      INSERT INTO submissions (
+        submitter_id, project_name, deadline, safety_groups,
+        is_drone, use_case, asset_link, uploaded_files, status
+      ) VALUES (
+        ${submitter}, ${projectName}, ${deadline}, ${JSON.stringify(safetyGroups)},
+        ${isDrone}, ${useCase}, ${assetLink}, ${JSON.stringify(uploadedFiles)}, 'pending'
+      )
+    `;
+    console.log(`✅ Submission saved to database: "${projectName}"`);
+  } catch (err) {
+    console.error('Failed to save submission to database:', err);
+  }
 });
 
 // ─── TAG FORMATTER ────────────────────────────────────────────────────────────
