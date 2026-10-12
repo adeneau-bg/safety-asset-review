@@ -406,8 +406,9 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 
   // Save to database
   try {
-    const { neon } = require('@neondatabase/serverless');
-    const sql = neon(process.env.DATABASE_URL, { fetchEndpoint: true });
+    const { neon, neonConfig } = require('@neondatabase/serverless');
+    neonConfig.fetchConnectionCache = true;
+    const sql = neon(process.env.DATABASE_URL);
     await sql`
       INSERT INTO submissions (
         submitter_id, project_name, deadline, safety_groups,
