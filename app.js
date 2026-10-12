@@ -419,7 +419,7 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     `;
     console.log(`✅ Submission saved to database: "${projectName}"`);
   } catch (err) {
-    console.error('Failed to save submission to database:', err);
+    console.error('Failed to save submission to database:', err.message, err.stack);
   }
 });
 
