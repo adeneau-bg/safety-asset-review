@@ -405,10 +405,12 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 
   // Save to database
+  console.log('Attempting database save...');
+  console.log('DATABASE_URL exists:', !!process.env.DATABASE_URL);
   try {
-    const { neon, neonConfig } = require('@neondatabase/serverless');
-    neonConfig.fetchConnectionCache = true;
+    const { neon } = require('@neondatabase/serverless');
     const sql = neon(process.env.DATABASE_URL);
+    console.log('Neon client created, running insert...');
     await sql`
       INSERT INTO submissions (
         submitter_id, project_name, deadline, safety_groups,
@@ -420,7 +422,8 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
     `;
     console.log(`✅ Submission saved to database: "${projectName}"`);
   } catch (err) {
-    console.error('Failed to save submission to database:', err.message, err.stack);
+    console.error('Database save failed:', err.message);
+    console.error('Stack:', err.stack);
   }
 });
 
