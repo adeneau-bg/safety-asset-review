@@ -4,17 +4,28 @@
     {
       "src": "app.js",
       "use": "@vercel/node"
+    },
+    {
+      "src": "api/process-submission.js",
+      "use": "@vercel/node"
+    },
+    {
+      "src": "api/setup-db.js",
+      "use": "@vercel/node"
     }
   ],
   "routes": [
     {
+      "src": "/api/setup-db",
+      "dest": "api/setup-db.js"
+    },
+    {
+      "src": "/api/process-submission",
+      "dest": "api/process-submission.js"
+    },
+    {
       "src": "/(.*)",
       "dest": "app.js"
     }
-  ],
-  "functions": {
-    "app.js": {
-      "maxDuration": 60
-    }
-  }
+  ]
 }
