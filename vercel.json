@@ -1,31 +1,21 @@
 {
   "version": 2,
   "builds": [
-    {
-      "src": "app.js",
-      "use": "@vercel/node"
-    },
-    {
-      "src": "api/process-submission.js",
-      "use": "@vercel/node"
-    },
-    {
-      "src": "api/setup-db.js",
-      "use": "@vercel/node"
-    }
+    { "src": "app.js", "use": "@vercel/node" },
+    { "src": "api/process-submission.js", "use": "@vercel/node" },
+    { "src": "api/setup-db.js", "use": "@vercel/node" },
+    { "src": "api/process-pending.js", "use": "@vercel/node" }
   ],
   "routes": [
+    { "src": "/api/setup-db", "dest": "api/setup-db.js" },
+    { "src": "/api/process-submission", "dest": "api/process-submission.js" },
+    { "src": "/api/process-pending", "dest": "api/process-pending.js" },
+    { "src": "/(.*)", "dest": "app.js" }
+  ],
+  "crons": [
     {
-      "src": "/api/setup-db",
-      "dest": "api/setup-db.js"
-    },
-    {
-      "src": "/api/process-submission",
-      "dest": "api/process-submission.js"
-    },
-    {
-      "src": "/(.*)",
-      "dest": "app.js"
+      "path": "/api/process-pending",
+      "schedule": "* * * * *"
     }
   ]
 }
