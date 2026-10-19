@@ -11,6 +11,12 @@ receiver.router.get('/test', (req, res) => {
   res.send('Bot is alive!');
 });
 
+receiver.router.post('/slack/events', (req, res, next) => {
+  if (req.body && req.body.type === 'url_verification') {
+    return res.json({ challenge: req.body.challenge });
+  }
+  next();
+});
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
   receiver,
