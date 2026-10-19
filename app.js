@@ -7,6 +7,8 @@ const receiver = new ExpressReceiver({
   processBeforeResponse: true,
 });
 
+receiver.router.use(require('express').json());
+
 receiver.router.get('/test', (req, res) => {
   res.send('Bot is alive!');
 });
@@ -17,6 +19,7 @@ receiver.router.post('/slack/events', (req, res, next) => {
   }
   next();
 });
+
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
   receiver,
