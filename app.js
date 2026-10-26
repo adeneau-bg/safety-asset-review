@@ -1144,5 +1144,23 @@ function buildButtonBlocks(isDrone) {
   return blocks;
 }
 
+// ─── ADMIN SLASH COMMAND ─────────────────────────────────────────────────────
+app.command('/safetyadmin', async ({ ack, body, client }) => {
+  await ack();
+
+  const view = await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'admin_panel',
+      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+      close: { type: 'plain_text', text: 'Close' },
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading...' } }],
+    },
+  });
+
+  // rest of admin panel code...
+});
+
 // ─── EXPORT ───────────────────────────────────────────────────────────────────
 module.exports = receiver.app;
