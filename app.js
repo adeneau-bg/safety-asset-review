@@ -16,6 +16,8 @@ const app = new App({
   receiver,
 });
 
+const db = require('./api/db-helpers');
+
 // ─── OPEN MODAL WHEN BUTTON IS CLICKED ──────────────────────────────────────
 app.action('open_safety_modal', async ({ body, ack, client }) => {
   await ack();
@@ -148,31 +150,8 @@ app.action(/^(approved|not_approved|drone_approved|drone_not_approved)$/, async 
   const messageTs = body.message.ts;
   const reviewer  = body.user.id;
 
-  const authorizedUsers = new Set();
-
-  for (const contact of config.safetyContacts) {
-    if (contact.type === 'user') {
-      authorizedUsers.add(contact.tag);
-    } else if (contact.type === 'usergroup') {
-      try {
-        const result = await client.usergroups.users.list({ usergroup: contact.tag });
-        for (const userId of result.users) authorizedUsers.add(userId);
-      } catch (err) {
-        console.error(`Failed to expand usergroup ${contact.tag}:`, err);
-      }
-    }
-  }
-
-  if (config.droneApprovalType === 'user') {
-    authorizedUsers.add(config.droneApprovalTag);
-  } else if (config.droneApprovalType === 'usergroup') {
-    try {
-      const result = await client.usergroups.users.list({ usergroup: config.droneApprovalTag });
-      for (const userId of result.users) authorizedUsers.add(userId);
-    } catch (err) {
-      console.error(`Failed to expand drone usergroup:`, err);
-    }
-  }
+  const authorizedUserIds = await db.getAllApproverIds();
+  const authorizedUsers = new Set(authorizedUserIds);
 
   if (!authorizedUsers.has(reviewer)) {
     console.log(`⛔ Unauthorized approval attempt by ${reviewer}`);
@@ -523,6 +502,17 @@ function buildModal() {
           filetypes: ['jpg', 'jpeg', 'png', 'gif', 'mp4', 'mov', 'pdf'],
           max_files: 10,
         },
+      },
+            {
+        type: 'actions',
+        block_id: 'admin_block',
+        elements: [
+          {
+            type: 'button',
+            action_id: 'open_admin_panel',
+            text: { type: 'plain_text', text: '⚙️', emoji: true },
+          },
+        ],
       },
     ],
   };
