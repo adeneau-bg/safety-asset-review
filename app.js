@@ -1253,6 +1253,16 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
         {
           type: 'section',
           text: { type: 'mrkdwn', text: '*Admin Groups*' },
-
+          accessory: {
+            type: 'button',
+            action_id: 'add_group_admin',
+            text: { type: 'plain_text', text: '+ Add group', emoji: true },
+          },
+        },
+        ...buildGroupBlocks(adminGroups),
+      ],
+    },
+  });
+});
 // ─── EXPORT ───────────────────────────────────────────────────────────────────
 module.exports = receiver.app;
