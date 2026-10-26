@@ -1086,14 +1086,15 @@ function buildModal() {
         },
       },
             {
-        type: 'section',
+        type: 'actions',
         block_id: 'admin_block',
-        text: { type: 'mrkdwn', text: 'Admin Settings' },
-        accessory: {
-          type: 'button',
-          action_id: 'open_admin_panel',
-          text: { type: 'plain_text', text: '⚙️', emoji: true },
-        },
+        elements: [
+          {
+            type: 'button',
+            action_id: 'open_admin_panel',
+            text: { type: 'plain_text', text: '⚙️ Admin Settings', emoji: true },
+          },
+        ],
       },
           ],
   };
