@@ -352,6 +352,233 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
 });
 
 // ─── HANDLE MODAL SUBMISSION ─────────────────────────────────────────────────
+// ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
+app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
+  await ack();
+
+  const [actionType, groupId] = action.selected_option.value.split('_');
+  const userId = body.user.id;
+  const sql = db.getDb();
+
+  if (actionType === 'members') {
+    const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
+    const members = await db.getGroupMembers(groupId);
+
+    const memberBlocks = members.length > 0
+      ? members.map(m => ({
+          type: 'section',
+          text: { type: 'mrkdwn', text: `<@${m.slack_user_id}> ${m.slack_display_name ? `(${m.slack_display_name})` : ''}` },
+          accessory: {
+            type: 'button',
+            action_id: `remove_member_${m.id}`,
+            text: { type: 'plain_text', text: 'Remove', emoji: true },
+            style: 'danger',
+            value: `${m.id}_${groupId}`,
+          },
+        }))
+      : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
+
+    await client.views.push({
+      trigger_id: body.trigger_id,
+      view: {
+        type: 'modal',
+        callback_id: 'manage_members',
+        private_metadata: String(groupId),
+        title: { type: 'plain_text', text: group[0].label.substring(0, 24) },
+        close: { type: 'plain_text', text: 'Back' },
+        blocks: [
+          {
+            type: 'input',
+            block_id: 'new_member_block',
+            optional: true,
+            label: { type: 'plain_text', text: 'Add member' },
+            element: {
+              type: 'users_select',
+              action_id: 'new_member_input',
+              placeholder: { type: 'plain_text', text: 'Select a user...' },
+            },
+          },
+          {
+            type: 'actions',
+            elements: [
+              {
+                type: 'button',
+                action_id: 'add_member_submit',
+                text: { type: 'plain_text', text: 'Add member', emoji: true },
+                value: String(groupId),
+              },
+            ],
+          },
+          { type: 'divider' },
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: '*Current members:*' },
+          },
+          ...memberBlocks,
+        ],
+      },
+    });
+  } else if (actionType === 'rename') {
+    const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
+    await client.views.push({
+      trigger_id: body.trigger_id,
+      view: {
+        type: 'modal',
+        callback_id: 'rename_group_submit',
+        private_metadata: String(groupId),
+        title: { type: 'plain_text', text: 'Rename Group' },
+        submit: { type: 'plain_text', text: 'Save' },
+        close: { type: 'plain_text', text: 'Cancel' },
+        blocks: [
+          {
+            type: 'input',
+            block_id: 'new_name_block',
+            label: { type: 'plain_text', text: 'Group name' },
+            element: {
+              type: 'plain_text_input',
+              action_id: 'new_name_input',
+              initial_value: group[0].label,
+            },
+          },
+        ],
+      },
+    });
+  } else if (actionType === 'delete') {
+    const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
+    await client.views.push({
+      trigger_id: body.trigger_id,
+      view: {
+        type: 'modal',
+        callback_id: 'delete_group_submit',
+        private_metadata: String(groupId),
+        title: { type: 'plain_text', text: 'Delete Group' },
+        submit: { type: 'plain_text', text: 'Yes, delete' },
+        close: { type: 'plain_text', text: 'Cancel' },
+        blocks: [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: `Are you sure you want to delete *${group[0].label}*? All members will be removed.` },
+          },
+        ],
+      },
+    });
+  }
+});
+
+// ─── HANDLE ADD GROUP BUTTONS ─────────────────────────────────────────────────
+app.action(/^add_group_(safety_contact|drone_approver|admin)$/, async ({ ack, body, action, client }) => {
+  await ack();
+  const groupType = action.action_id.replace('add_group_', '');
+
+  await client.views.push({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'add_group_submit',
+      private_metadata: groupType,
+      title: { type: 'plain_text', text: 'Add Group' },
+      submit: { type: 'plain_text', text: 'Create' },
+      close: { type: 'plain_text', text: 'Cancel' },
+      blocks: [
+        {
+          type: 'input',
+          block_id: 'group_name_block',
+          label: { type: 'plain_text', text: 'Group name' },
+          element: {
+            type: 'plain_text_input',
+            action_id: 'group_name_input',
+            placeholder: { type: 'plain_text', text: 'e.g. Georgia: Mission Critical' },
+          },
+        },
+      ],
+    },
+  });
+});
+
+// ─── HANDLE ADD GROUP SUBMIT ──────────────────────────────────────────────────
+app.view('add_group_submit', async ({ ack, body, view, client }) => {
+  await ack();
+  const groupType = view.private_metadata;
+  const label = view.state.values.group_name_block.group_name_input.value;
+  const userId = body.user.id;
+  const sql = db.getDb();
+
+  await sql`INSERT INTO contact_groups (label, type) VALUES (${label}, ${groupType})`;
+  await db.logAdminAction(userId, 'add_group', { label, type: groupType });
+
+  console.log(`⚙️ Admin ${userId} added group: ${label} (${groupType})`);
+});
+
+// ─── HANDLE RENAME GROUP SUBMIT ───────────────────────────────────────────────
+app.view('rename_group_submit', async ({ ack, body, view, client }) => {
+  await ack();
+  const groupId = view.private_metadata;
+  const newLabel = view.state.values.new_name_block.new_name_input.value;
+  const userId = body.user.id;
+  const sql = db.getDb();
+
+  await sql`UPDATE contact_groups SET label = ${newLabel} WHERE id = ${groupId}`;
+  await db.logAdminAction(userId, 'rename_group', { groupId, newLabel });
+
+  console.log(`⚙️ Admin ${userId} renamed group ${groupId} to: ${newLabel}`);
+});
+
+// ─── HANDLE DELETE GROUP SUBMIT ───────────────────────────────────────────────
+app.view('delete_group_submit', async ({ ack, body, view, client }) => {
+  await ack();
+  const groupId = view.private_metadata;
+  const userId = body.user.id;
+  const sql = db.getDb();
+
+  await sql`DELETE FROM contact_groups WHERE id = ${groupId}`;
+  await db.logAdminAction(userId, 'delete_group', { groupId });
+
+  console.log(`⚙️ Admin ${userId} deleted group ${groupId}`);
+});
+
+// ─── HANDLE ADD MEMBER ────────────────────────────────────────────────────────
+app.action('add_member_submit', async ({ ack, body, action, client }) => {
+  await ack();
+
+  const groupId = action.value;
+  const userId = body.user.id;
+  const selectedUser = body.view.state.values.new_member_block?.new_member_input?.selected_user;
+
+  if (!selectedUser) return;
+
+  const sql = db.getDb();
+
+  // Get display name
+  try {
+    const userInfo = await client.users.info({ user: selectedUser });
+    const displayName = userInfo.user?.real_name || selectedUser;
+
+    await sql`
+      INSERT INTO contact_group_members (group_id, slack_user_id, slack_display_name)
+      VALUES (${groupId}, ${selectedUser}, ${displayName})
+      ON CONFLICT (group_id, slack_user_id) DO NOTHING
+    `;
+    await db.logAdminAction(userId, 'add_member', { groupId, slackUserId: selectedUser, displayName });
+    console.log(`⚙️ Admin ${userId} added member ${selectedUser} to group ${groupId}`);
+  } catch (err) {
+    console.error('Failed to add member:', err);
+  }
+});
+
+// ─── HANDLE REMOVE MEMBER ─────────────────────────────────────────────────────
+app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
+  await ack();
+
+  const [memberId, groupId] = action.value.split('_');
+  const userId = body.user.id;
+  const sql = db.getDb();
+
+  await sql`DELETE FROM contact_group_members WHERE id = ${memberId}`;
+  await db.logAdminAction(userId, 'remove_member', { memberId, groupId });
+
+  console.log(`⚙️ Admin ${userId} removed member ${memberId} from group ${groupId}`);
+});
+
 app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   const values    = view.state.values;
   const submitter = body.user.id;
