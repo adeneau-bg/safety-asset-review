@@ -633,9 +633,11 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 // ─── HANDLE ADMIN PANEL BUTTON ───────────────────────────────────────────────
 app.action('open_admin_panel', async ({ ack, body, client }) => {
   await ack();
-  console.log('⚙️ Admin panel button clicked by:', body.user.id);
 
-  await client.views.open({
+  const userId = body.user.id;
+
+  // Open modal immediately before any database calls
+  const view = await client.views.open({
     trigger_id: body.trigger_id,
     view: {
       type: 'modal',
@@ -645,8 +647,113 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
       blocks: [
         {
           type: 'section',
-          text: { type: 'mrkdwn', text: 'Admin panel loading...' },
+          text: { type: 'mrkdwn', text: 'Loading...' },
         },
+      ],
+    },
+  });
+
+  const viewId = view.view.id;
+  const sql = db.getDb();
+
+  // Check admin access
+  const adminCheck = await sql`
+    SELECT m.id FROM contact_group_members m
+    JOIN contact_groups g ON g.id = m.group_id
+    WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
+    LIMIT 1
+  `;
+
+  if (adminCheck.length === 0) {
+    await client.views.update({
+      view_id: viewId,
+      view: {
+        type: 'modal',
+        callback_id: 'admin_panel',
+        title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+        close: { type: 'plain_text', text: 'Close' },
+        blocks: [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' },
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  const groups = await sql`
+    SELECT g.id, g.label, g.type, COUNT(m.id)::int as member_count
+    FROM contact_groups g
+    LEFT JOIN contact_group_members m ON m.group_id = g.id
+    GROUP BY g.id
+    ORDER BY g.type, g.label
+  `;
+
+  const safetyGroups = groups.filter(g => g.type === 'safety_contact');
+  const droneGroups = groups.filter(g => g.type === 'drone_approver');
+  const adminGroups = groups.filter(g => g.type === 'admin');
+
+  const buildGroupBlocks = (groups) => {
+    if (groups.length === 0) {
+      return [{ type: 'section', text: { type: 'mrkdwn', text: '_No groups yet_' } }];
+    }
+    return groups.map(g => ({
+      type: 'section',
+      text: { type: 'mrkdwn', text: `*${g.label}* — ${g.member_count} member${g.member_count !== 1 ? 's' : ''}` },
+      accessory: {
+        type: 'overflow',
+        action_id: `group_action_${g.id}`,
+        options: [
+          { text: { type: 'plain_text', text: '👥 Manage members' }, value: `members_${g.id}` },
+          { text: { type: 'plain_text', text: '✏️ Rename' }, value: `rename_${g.id}` },
+          { text: { type: 'plain_text', text: '🗑️ Delete group' }, value: `delete_${g.id}` },
+        ],
+      },
+    }));
+  };
+
+  await client.views.update({
+    view_id: viewId,
+    view: {
+      type: 'modal',
+      callback_id: 'admin_panel',
+      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+      close: { type: 'plain_text', text: 'Close' },
+      blocks: [
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: '*Safety Contact Groups*' },
+          accessory: {
+            type: 'button',
+            action_id: 'add_group_safety_contact',
+            text: { type: 'plain_text', text: '+ Add group', emoji: true },
+          },
+        },
+        ...buildGroupBlocks(safetyGroups),
+        { type: 'divider' },
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: '*Drone Approver Groups*' },
+          accessory: {
+            type: 'button',
+            action_id: 'add_group_drone_approver',
+            text: { type: 'plain_text', text: '+ Add group', emoji: true },
+          },
+        },
+        ...buildGroupBlocks(droneGroups),
+        { type: 'divider' },
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: '*Admin Groups*' },
+          accessory: {
+            type: 'button',
+            action_id: 'add_group_admin',
+            text: { type: 'plain_text', text: '+ Add group', emoji: true },
+          },
+        },
+        ...buildGroupBlocks(adminGroups),
       ],
     },
   });
