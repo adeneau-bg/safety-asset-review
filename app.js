@@ -1,28 +1,10 @@
 const config = require('./config.json');
-const { App } = require('@slack/bolt');
-const { createServer } = require('@slack/bolt/dist/receivers/ExpressReceiver');
-const express = require('express');
+const { App, ExpressReceiver } = require('@slack/bolt');
 const axios = require('axios');
-
-const expressApp = express();
-expressApp.use(express.json());
-expressApp.use(express.urlencoded({ extended: true }));
-
-// Handle Slack URL verification challenge
-expressApp.post('/slack/events', (req, res, next) => {
-  if (req.body && req.body.type === 'url_verification') {
-    console.log('Received challenge:', req.body.challenge);
-    return res.status(200).json({ challenge: req.body.challenge });
-  }
-  next();
-});
-
-const { ExpressReceiver } = require('@slack/bolt');
 
 const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
   processBeforeResponse: true,
-  app: expressApp,
 });
 
 receiver.router.get('/test', (req, res) => {
