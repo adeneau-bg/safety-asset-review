@@ -771,24 +771,10 @@ const buildMembersView = async (groupId) => {
 
 // ─── ADMIN SLASH COMMAND ──────────────────────────────────────────────────────
 app.command('/safetyadmin', async ({ ack, body, client }) => {
-  await ack();
-
   const userId = body.user_id;
-
-  const viewResult = await client.views.open({
-    trigger_id: body.trigger_id,
-    view: {
-      type: 'modal',
-      callback_id: 'admin_panel',
-      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-      close: { type: 'plain_text', text: 'Close' },
-      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading...' } }],
-    },
-  });
-
-  const viewId = viewResult.view.id;
   const sql    = db.getDb();
 
+  // Do ALL database work before ack
   const adminCheck = await sql`
     SELECT m.id FROM contact_group_members m
     JOIN contact_groups g ON g.id = m.group_id
@@ -797,8 +783,9 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
   `;
 
   if (adminCheck.length === 0) {
-    await client.views.update({
-      view_id: viewId,
+    await ack();
+    await client.views.open({
+      trigger_id: body.trigger_id,
       view: {
         type: 'modal',
         callback_id: 'admin_panel',
@@ -810,7 +797,14 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
     return;
   }
 
-  await client.views.update({ view_id: viewId, view: await buildAdminView() });
+  const adminView = await buildAdminView();
+
+  await ack();
+
+  await client.views.open({
+    trigger_id: body.trigger_id,
+    view: adminView,
+  });
 });
 
 // ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
