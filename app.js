@@ -630,33 +630,157 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 });
 
-// ─── HANDLE ADMIN PANEL BUTTON ───────────────────────────────────────────────
-app.action('open_admin_panel', async ({ ack, body, client }) => {
+// ─── ADMIN PANEL HELPERS ──────────────────────────────────────────────────────
+const buildAdminView = async () => {
+  const sql = db.getDb();
+  const groups = await sql`
+    SELECT g.id, g.label, g.type, COUNT(m.id)::int as member_count
+    FROM contact_groups g
+    LEFT JOIN contact_group_members m ON m.group_id = g.id
+    GROUP BY g.id
+    ORDER BY g.type, g.label
+  `;
+
+  const safetyGroups = groups.filter(g => g.type === 'safety_contact');
+  const droneGroups  = groups.filter(g => g.type === 'drone_approver');
+  const adminGroups  = groups.filter(g => g.type === 'admin');
+
+  const buildGroupBlocks = (groups) => {
+    if (groups.length === 0) {
+      return [{ type: 'section', text: { type: 'mrkdwn', text: '_No groups yet_' } }];
+    }
+    return groups.map(g => ({
+      type: 'section',
+      text: { type: 'mrkdwn', text: `*${g.label}* — ${g.member_count} member${g.member_count !== 1 ? 's' : ''}` },
+      accessory: {
+        type: 'overflow',
+        action_id: `group_action_${g.id}`,
+        options: [
+          { text: { type: 'plain_text', text: '👥 Manage members' }, value: `members_${g.id}` },
+          { text: { type: 'plain_text', text: '✏️ Rename' },          value: `rename_${g.id}` },
+          { text: { type: 'plain_text', text: '🗑️ Delete group' },    value: `delete_${g.id}` },
+        ],
+      },
+    }));
+  };
+
+  return {
+    type: 'modal',
+    callback_id: 'admin_panel',
+    title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+    close: { type: 'plain_text', text: 'Close' },
+    blocks: [
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: '*Safety Contact Groups*' },
+        accessory: {
+          type: 'button',
+          action_id: 'add_group_safety_contact',
+          text: { type: 'plain_text', text: '+ Add group', emoji: true },
+        },
+      },
+      ...buildGroupBlocks(safetyGroups),
+      { type: 'divider' },
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: '*Drone Approver Groups*' },
+        accessory: {
+          type: 'button',
+          action_id: 'add_group_drone_approver',
+          text: { type: 'plain_text', text: '+ Add group', emoji: true },
+        },
+      },
+      ...buildGroupBlocks(droneGroups),
+      { type: 'divider' },
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: '*Admin Groups*' },
+        accessory: {
+          type: 'button',
+          action_id: 'add_group_admin',
+          text: { type: 'plain_text', text: '+ Add group', emoji: true },
+        },
+      },
+      ...buildGroupBlocks(adminGroups),
+    ],
+  };
+};
+
+const buildMembersView = async (groupId) => {
+  const sql = db.getDb();
+  const group   = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
+  const members = await db.getGroupMembers(groupId);
+
+  const memberBlocks = members.length > 0
+    ? members.map(m => ({
+        type: 'section',
+        text: { type: 'mrkdwn', text: `<@${m.slack_user_id}>${m.slack_display_name ? ` (${m.slack_display_name})` : ''}` },
+        accessory: {
+          type: 'button',
+          action_id: `remove_member_${m.id}`,
+          text: { type: 'plain_text', text: 'Remove', emoji: true },
+          style: 'danger',
+          value: `${m.id}_${groupId}`,
+        },
+      }))
+    : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
+
+  return {
+    type: 'modal',
+    callback_id: 'manage_members',
+    private_metadata: String(groupId),
+    title: { type: 'plain_text', text: group[0].label.substring(0, 24) },
+    close: { type: 'plain_text', text: 'Back' },
+    blocks: [
+      {
+        type: 'input',
+        block_id: 'new_member_block',
+        optional: true,
+        label: { type: 'plain_text', text: 'Add member' },
+        element: {
+          type: 'users_select',
+          action_id: 'new_member_input',
+          placeholder: { type: 'plain_text', text: 'Select a user...' },
+        },
+      },
+      {
+        type: 'actions',
+        elements: [
+          {
+            type: 'button',
+            action_id: 'add_member_submit',
+            text: { type: 'plain_text', text: 'Add member', emoji: true },
+            value: String(groupId),
+          },
+        ],
+      },
+      { type: 'divider' },
+      { type: 'section', text: { type: 'mrkdwn', text: '*Current members:*' } },
+      ...memberBlocks,
+    ],
+  };
+};
+
+// ─── ADMIN SLASH COMMAND ──────────────────────────────────────────────────────
+app.command('/safetyadmin', async ({ ack, body, client }) => {
   await ack();
 
-  const userId = body.user.id;
+  const userId = body.user_id;
 
-  // Open modal immediately before any database calls
-  const view = await client.views.open({
+  const viewResult = await client.views.open({
     trigger_id: body.trigger_id,
     view: {
       type: 'modal',
       callback_id: 'admin_panel',
       title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
       close: { type: 'plain_text', text: 'Close' },
-      blocks: [
-        {
-          type: 'section',
-          text: { type: 'mrkdwn', text: 'Loading...' },
-        },
-      ],
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading...' } }],
     },
   });
 
-  const viewId = view.view.id;
-  const sql = db.getDb();
+  const viewId = viewResult.view.id;
+  const sql    = db.getDb();
 
-  // Check admin access
   const adminCheck = await sql`
     SELECT m.id FROM contact_group_members m
     JOIN contact_groups g ON g.id = m.group_id
@@ -672,91 +796,13 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
         callback_id: 'admin_panel',
         title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
         close: { type: 'plain_text', text: 'Close' },
-        blocks: [
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' },
-          },
-        ],
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
       },
     });
     return;
   }
 
-  const groups = await sql`
-    SELECT g.id, g.label, g.type, COUNT(m.id)::int as member_count
-    FROM contact_groups g
-    LEFT JOIN contact_group_members m ON m.group_id = g.id
-    GROUP BY g.id
-    ORDER BY g.type, g.label
-  `;
-
-  const safetyGroups = groups.filter(g => g.type === 'safety_contact');
-  const droneGroups = groups.filter(g => g.type === 'drone_approver');
-  const adminGroups = groups.filter(g => g.type === 'admin');
-
-  const buildGroupBlocks = (groups) => {
-    if (groups.length === 0) {
-      return [{ type: 'section', text: { type: 'mrkdwn', text: '_No groups yet_' } }];
-    }
-    return groups.map(g => ({
-      type: 'section',
-      text: { type: 'mrkdwn', text: `*${g.label}* — ${g.member_count} member${g.member_count !== 1 ? 's' : ''}` },
-      accessory: {
-        type: 'overflow',
-        action_id: `group_action_${g.id}`,
-        options: [
-          { text: { type: 'plain_text', text: '👥 Manage members' }, value: `members_${g.id}` },
-          { text: { type: 'plain_text', text: '✏️ Rename' }, value: `rename_${g.id}` },
-          { text: { type: 'plain_text', text: '🗑️ Delete group' }, value: `delete_${g.id}` },
-        ],
-      },
-    }));
-  };
-
-  await client.views.update({
-    view_id: viewId,
-    view: {
-      type: 'modal',
-      callback_id: 'admin_panel',
-      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-      close: { type: 'plain_text', text: 'Close' },
-      blocks: [
-        {
-          type: 'section',
-          text: { type: 'mrkdwn', text: '*Safety Contact Groups*' },
-          accessory: {
-            type: 'button',
-            action_id: 'add_group_safety_contact',
-            text: { type: 'plain_text', text: '+ Add group', emoji: true },
-          },
-        },
-        ...buildGroupBlocks(safetyGroups),
-        { type: 'divider' },
-        {
-          type: 'section',
-          text: { type: 'mrkdwn', text: '*Drone Approver Groups*' },
-          accessory: {
-            type: 'button',
-            action_id: 'add_group_drone_approver',
-            text: { type: 'plain_text', text: '+ Add group', emoji: true },
-          },
-        },
-        ...buildGroupBlocks(droneGroups),
-        { type: 'divider' },
-        {
-          type: 'section',
-          text: { type: 'mrkdwn', text: '*Admin Groups*' },
-          accessory: {
-            type: 'button',
-            action_id: 'add_group_admin',
-            text: { type: 'plain_text', text: '+ Add group', emoji: true },
-          },
-        },
-        ...buildGroupBlocks(adminGroups),
-      ],
-    },
-  });
+  await client.views.update({ view_id: viewId, view: await buildAdminView() });
 });
 
 // ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
@@ -765,66 +811,28 @@ app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
 
   const [actionType, groupId] = action.selected_option.value.split('_');
   const userId = body.user.id;
-  const sql = db.getDb();
+  const sql    = db.getDb();
 
   if (actionType === 'members') {
-    const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
-    const members = await db.getGroupMembers(groupId);
-
-    const memberBlocks = members.length > 0
-      ? members.map(m => ({
-          type: 'section',
-          text: { type: 'mrkdwn', text: `<@${m.slack_user_id}> ${m.slack_display_name ? `(${m.slack_display_name})` : ''}` },
-          accessory: {
-            type: 'button',
-            action_id: `remove_member_${m.id}`,
-            text: { type: 'plain_text', text: 'Remove', emoji: true },
-            style: 'danger',
-            value: `${m.id}_${groupId}`,
-          },
-        }))
-      : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
-
     await client.views.push({
       trigger_id: body.trigger_id,
       view: {
         type: 'modal',
         callback_id: 'manage_members',
         private_metadata: String(groupId),
-        title: { type: 'plain_text', text: group[0].label.substring(0, 24) },
+        title: { type: 'plain_text', text: 'Loading...' },
         close: { type: 'plain_text', text: 'Back' },
-        blocks: [
-          {
-            type: 'input',
-            block_id: 'new_member_block',
-            optional: true,
-            label: { type: 'plain_text', text: 'Add member' },
-            element: {
-              type: 'users_select',
-              action_id: 'new_member_input',
-              placeholder: { type: 'plain_text', text: 'Select a user...' },
-            },
-          },
-          {
-            type: 'actions',
-            elements: [
-              {
-                type: 'button',
-                action_id: 'add_member_submit',
-                text: { type: 'plain_text', text: 'Add member', emoji: true },
-                value: String(groupId),
-              },
-            ],
-          },
-          { type: 'divider' },
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: '*Current members:*' },
-          },
-          ...memberBlocks,
-        ],
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading members...' } }],
       },
     });
+
+    // Can't update a pushed view without view_id — use push directly with full content
+    // instead, rebuild with full content from the start
+    await client.views.push({
+      trigger_id: body.trigger_id,
+      view: await buildMembersView(groupId),
+    });
+
   } else if (actionType === 'rename') {
     const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
     await client.views.push({
@@ -850,6 +858,7 @@ app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
         ],
       },
     });
+
   } else if (actionType === 'delete') {
     const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
     await client.views.push({
@@ -905,50 +914,72 @@ app.action(/^add_group_(safety_contact|drone_approver|admin)$/, async ({ ack, bo
 // ─── HANDLE ADD GROUP SUBMIT ──────────────────────────────────────────────────
 app.view('add_group_submit', async ({ ack, body, view, client }) => {
   await ack();
+
   const groupType = view.private_metadata;
-  const label = view.state.values.group_name_block.group_name_input.value;
-  const userId = body.user.id;
-  const sql = db.getDb();
+  const label     = view.state.values.group_name_block.group_name_input.value;
+  const userId    = body.user.id;
+  const sql       = db.getDb();
 
   await sql`INSERT INTO contact_groups (label, type) VALUES (${label}, ${groupType})`;
   await db.logAdminAction(userId, 'add_group', { label, type: groupType });
-
   console.log(`⚙️ Admin ${userId} added group: ${label} (${groupType})`);
+
+  // Update the parent admin panel view with fresh data
+  if (body.view.root_view_id) {
+    await client.views.update({
+      view_id: body.view.root_view_id,
+      view: await buildAdminView(),
+    });
+  }
 });
 
 // ─── HANDLE RENAME GROUP SUBMIT ───────────────────────────────────────────────
 app.view('rename_group_submit', async ({ ack, body, view, client }) => {
   await ack();
-  const groupId = view.private_metadata;
+
+  const groupId  = view.private_metadata;
   const newLabel = view.state.values.new_name_block.new_name_input.value;
-  const userId = body.user.id;
-  const sql = db.getDb();
+  const userId   = body.user.id;
+  const sql      = db.getDb();
 
   await sql`UPDATE contact_groups SET label = ${newLabel} WHERE id = ${groupId}`;
   await db.logAdminAction(userId, 'rename_group', { groupId, newLabel });
-
   console.log(`⚙️ Admin ${userId} renamed group ${groupId} to: ${newLabel}`);
+
+  if (body.view.root_view_id) {
+    await client.views.update({
+      view_id: body.view.root_view_id,
+      view: await buildAdminView(),
+    });
+  }
 });
 
 // ─── HANDLE DELETE GROUP SUBMIT ───────────────────────────────────────────────
 app.view('delete_group_submit', async ({ ack, body, view, client }) => {
   await ack();
+
   const groupId = view.private_metadata;
-  const userId = body.user.id;
-  const sql = db.getDb();
+  const userId  = body.user.id;
+  const sql     = db.getDb();
 
   await sql`DELETE FROM contact_groups WHERE id = ${groupId}`;
   await db.logAdminAction(userId, 'delete_group', { groupId });
-
   console.log(`⚙️ Admin ${userId} deleted group ${groupId}`);
+
+  if (body.view.root_view_id) {
+    await client.views.update({
+      view_id: body.view.root_view_id,
+      view: await buildAdminView(),
+    });
+  }
 });
 
 // ─── HANDLE ADD MEMBER ────────────────────────────────────────────────────────
 app.action('add_member_submit', async ({ ack, body, action, client }) => {
   await ack();
 
-  const groupId = action.value;
-  const userId = body.user.id;
+  const groupId      = action.value;
+  const userId       = body.user.id;
   const selectedUser = body.view.state.values.new_member_block?.new_member_input?.selected_user;
 
   if (!selectedUser) return;
@@ -956,7 +987,7 @@ app.action('add_member_submit', async ({ ack, body, action, client }) => {
   const sql = db.getDb();
 
   try {
-    const userInfo = await client.users.info({ user: selectedUser });
+    const userInfo    = await client.users.info({ user: selectedUser });
     const displayName = userInfo.user?.real_name || selectedUser;
 
     await sql`
@@ -966,6 +997,12 @@ app.action('add_member_submit', async ({ ack, body, action, client }) => {
     `;
     await db.logAdminAction(userId, 'add_member', { groupId, slackUserId: selectedUser, displayName });
     console.log(`⚙️ Admin ${userId} added member ${selectedUser} to group ${groupId}`);
+
+    // Refresh the members view
+    await client.views.update({
+      view_id: body.view.id,
+      view: await buildMembersView(groupId),
+    });
   } catch (err) {
     console.error('Failed to add member:', err);
   }
@@ -976,15 +1013,19 @@ app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
   await ack();
 
   const [memberId, groupId] = action.value.split('_');
-  const userId = body.user.id;
-  const sql = db.getDb();
+  const userId              = body.user.id;
+  const sql                 = db.getDb();
 
   await sql`DELETE FROM contact_group_members WHERE id = ${memberId}`;
   await db.logAdminAction(userId, 'remove_member', { memberId, groupId });
-
   console.log(`⚙️ Admin ${userId} removed member ${memberId} from group ${groupId}`);
-});
 
+  // Refresh the members view
+  await client.views.update({
+    view_id: body.view.id,
+    view: await buildMembersView(groupId),
+  });
+});
 // ─── TAG FORMATTER ────────────────────────────────────────────────────────────
 function formatTag(tag, type) {
   if (type === 'user') return `<@${tag}>`;
