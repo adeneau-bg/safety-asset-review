@@ -504,17 +504,16 @@ function buildModal() {
         },
       },
             {
-        type: 'actions',
+        type: 'section',
         block_id: 'admin_block',
-        elements: [
-          {
-            type: 'button',
-            action_id: 'open_admin_panel',
-            text: { type: 'plain_text', text: '⚙️', emoji: true },
-          },
-        ],
+        text: { type: 'mrkdwn', text: 'Admin Settings' },
+        accessory: {
+          type: 'button',
+          action_id: 'open_admin_panel',
+          text: { type: 'plain_text', text: '⚙️', emoji: true },
+        },
       },
-    ],
+          ],
   };
 }
 
