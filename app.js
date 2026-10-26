@@ -497,16 +497,25 @@ app.action(/^add_group_(safety_contact|drone_approver|admin)$/, async ({ ack, bo
 
 // ─── HANDLE ADD GROUP SUBMIT ──────────────────────────────────────────────────
 app.view('add_group_submit', async ({ ack, body, view, client }) => {
-  await ack();
   const groupType = view.private_metadata;
-  const label = view.state.values.group_name_block.group_name_input.value;
-  const userId = body.user.id;
-  const sql = db.getDb();
+  const label     = view.state.values.group_name_block.group_name_input.value;
+  const userId    = body.user.id;
+  const sql       = db.getDb();
 
+  // Save BEFORE ack
   await sql`INSERT INTO contact_groups (label, type) VALUES (${label}, ${groupType})`;
   await db.logAdminAction(userId, 'add_group', { label, type: groupType });
-
   console.log(`⚙️ Admin ${userId} added group: ${label} (${groupType})`);
+
+  await ack();
+
+  // Update parent view after ack
+  if (body.view.root_view_id) {
+    await client.views.update({
+      view_id: body.view.root_view_id,
+      view: await buildAdminView(),
+    });
+  }
 });
 
 // ─── HANDLE RENAME GROUP SUBMIT ───────────────────────────────────────────────
@@ -814,23 +823,10 @@ app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
   const sql    = db.getDb();
 
   if (actionType === 'members') {
+    const membersView = await buildMembersView(groupId);
     await client.views.push({
       trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'manage_members',
-        private_metadata: String(groupId),
-        title: { type: 'plain_text', text: 'Loading...' },
-        close: { type: 'plain_text', text: 'Back' },
-        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading members...' } }],
-      },
-    });
-
-    // Can't update a pushed view without view_id — use push directly with full content
-    // instead, rebuild with full content from the start
-    await client.views.push({
-      trigger_id: body.trigger_id,
-      view: await buildMembersView(groupId),
+      view: membersView,
     });
 
   } else if (actionType === 'rename') {
@@ -935,8 +931,6 @@ app.view('add_group_submit', async ({ ack, body, view, client }) => {
 
 // ─── HANDLE RENAME GROUP SUBMIT ───────────────────────────────────────────────
 app.view('rename_group_submit', async ({ ack, body, view, client }) => {
-  await ack();
-
   const groupId  = view.private_metadata;
   const newLabel = view.state.values.new_name_block.new_name_input.value;
   const userId   = body.user.id;
@@ -945,6 +939,8 @@ app.view('rename_group_submit', async ({ ack, body, view, client }) => {
   await sql`UPDATE contact_groups SET label = ${newLabel} WHERE id = ${groupId}`;
   await db.logAdminAction(userId, 'rename_group', { groupId, newLabel });
   console.log(`⚙️ Admin ${userId} renamed group ${groupId} to: ${newLabel}`);
+
+  await ack();
 
   if (body.view.root_view_id) {
     await client.views.update({
@@ -956,8 +952,6 @@ app.view('rename_group_submit', async ({ ack, body, view, client }) => {
 
 // ─── HANDLE DELETE GROUP SUBMIT ───────────────────────────────────────────────
 app.view('delete_group_submit', async ({ ack, body, view, client }) => {
-  await ack();
-
   const groupId = view.private_metadata;
   const userId  = body.user.id;
   const sql     = db.getDb();
@@ -965,6 +959,8 @@ app.view('delete_group_submit', async ({ ack, body, view, client }) => {
   await sql`DELETE FROM contact_groups WHERE id = ${groupId}`;
   await db.logAdminAction(userId, 'delete_group', { groupId });
   console.log(`⚙️ Admin ${userId} deleted group ${groupId}`);
+
+  await ack();
 
   if (body.view.root_view_id) {
     await client.views.update({
@@ -976,13 +972,14 @@ app.view('delete_group_submit', async ({ ack, body, view, client }) => {
 
 // ─── HANDLE ADD MEMBER ────────────────────────────────────────────────────────
 app.action('add_member_submit', async ({ ack, body, action, client }) => {
-  await ack();
-
   const groupId      = action.value;
   const userId       = body.user.id;
   const selectedUser = body.view.state.values.new_member_block?.new_member_input?.selected_user;
 
-  if (!selectedUser) return;
+  if (!selectedUser) {
+    await ack();
+    return;
+  }
 
   const sql = db.getDb();
 
@@ -998,20 +995,20 @@ app.action('add_member_submit', async ({ ack, body, action, client }) => {
     await db.logAdminAction(userId, 'add_member', { groupId, slackUserId: selectedUser, displayName });
     console.log(`⚙️ Admin ${userId} added member ${selectedUser} to group ${groupId}`);
 
-    // Refresh the members view
+    await ack();
+
     await client.views.update({
       view_id: body.view.id,
       view: await buildMembersView(groupId),
     });
   } catch (err) {
     console.error('Failed to add member:', err);
+    await ack();
   }
 });
 
 // ─── HANDLE REMOVE MEMBER ─────────────────────────────────────────────────────
 app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
-  await ack();
-
   const [memberId, groupId] = action.value.split('_');
   const userId              = body.user.id;
   const sql                 = db.getDb();
@@ -1020,7 +1017,8 @@ app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
   await db.logAdminAction(userId, 'remove_member', { memberId, groupId });
   console.log(`⚙️ Admin ${userId} removed member ${memberId} from group ${groupId}`);
 
-  // Refresh the members view
+  await ack();
+
   await client.views.update({
     view_id: body.view.id,
     view: await buildMembersView(groupId),
