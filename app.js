@@ -4,7 +4,6 @@ const axios = require('axios');
 
 const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
-  processBeforeResponse: true,
 });
 
 receiver.router.get('/test', (req, res) => {
