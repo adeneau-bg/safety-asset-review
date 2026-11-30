@@ -7,14 +7,19 @@ module.exports = async (req, res) => {
   const client = new WebClient(process.env.SLACK_BOT_TOKEN);
   const channelId = process.env.SAFETY_REVIEW_CHANNEL;
 
-  // Get all pending submissions
+  // Quick count check first — exits immediately if nothing to do
+  const countCheck = await sql`
+    SELECT COUNT(*) as count FROM submissions WHERE status = 'pending'
+  `;
+
+  if (parseInt(countCheck[0].count) === 0) {
+    return res.status(200).send('No pending submissions');
+  }
+
+  // Only fetch full submissions if there are some pending
   const submissions = await sql`
     SELECT * FROM submissions WHERE status = 'pending' ORDER BY created_at ASC
   `;
-
-  if (submissions.length === 0) {
-    return res.status(200).send('No pending submissions');
-  }
 
   for (const sub of submissions) {
     try {
