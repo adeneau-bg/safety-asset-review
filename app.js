@@ -638,10 +638,24 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 });
 
-// ─── HANDLE ADMIN PANEL BUTTON ───────────────────────────────────────────────
 app.action('open_admin_panel', async ({ ack, body, client }) => {
+  await ack();
+
   const userId = body.user.id;
-  const sql    = db.getDb();
+
+  const viewResult = await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'admin_panel',
+      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+      close: { type: 'plain_text', text: 'Close' },
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading...' } }],
+    },
+  });
+
+  const viewId = viewResult.view.id;
+  const sql = db.getDb();
 
   const adminCheck = await sql`
     SELECT m.id FROM contact_group_members m
@@ -651,21 +665,22 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
   `;
 
   if (adminCheck.length === 0) {
-    await ack();
-    await client.chat.postEphemeral({
-      channel: body.channel?.id || userId,
-      user: userId,
-      text: '⛔ You don\'t have permission to manage safety contacts.',
+    await client.views.update({
+      view_id: viewId,
+      view: {
+        type: 'modal',
+        callback_id: 'admin_panel',
+        title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+        close: { type: 'plain_text', text: 'Close' },
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
+      },
     });
     return;
   }
 
-  const adminView = await buildAdminView();
-  await ack();
-
-  await client.views.open({
-    trigger_id: body.trigger_id,
-    view: adminView,
+  await client.views.update({
+    view_id: viewId,
+    view: await buildAdminView(),
   });
 });
 
@@ -802,10 +817,24 @@ const buildMembersView = async (groupId) => {
 
 // ─── ADMIN SLASH COMMAND ──────────────────────────────────────────────────────
 app.command('/safetyadmin', async ({ ack, body, client }) => {
-  const userId = body.user_id;
-  const sql    = db.getDb();
+  await ack();
 
-  // Do ALL database work before ack
+  const userId = body.user_id;
+
+  const viewResult = await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'admin_panel',
+      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+      close: { type: 'plain_text', text: 'Close' },
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading...' } }],
+    },
+  });
+
+  const viewId = viewResult.view.id;
+  const sql = db.getDb();
+
   const adminCheck = await sql`
     SELECT m.id FROM contact_group_members m
     JOIN contact_groups g ON g.id = m.group_id
@@ -814,9 +843,8 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
   `;
 
   if (adminCheck.length === 0) {
-    await ack();
-    await client.views.open({
-      trigger_id: body.trigger_id,
+    await client.views.update({
+      view_id: viewId,
       view: {
         type: 'modal',
         callback_id: 'admin_panel',
@@ -828,13 +856,9 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
     return;
   }
 
-  const adminView = await buildAdminView();
-
-  await ack();
-
-  await client.views.open({
-    trigger_id: body.trigger_id,
-    view: adminView,
+  await client.views.update({
+    view_id: viewId,
+    view: await buildAdminView(),
   });
 });
 
