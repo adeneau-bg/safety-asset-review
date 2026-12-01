@@ -658,7 +658,7 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
 
   const viewId = viewResult.view.id;
 
-  waitUntil(async () => {
+  waitUntil((async () => {
     const sql = db.getDb();
 
     const adminCheck = await sql`
@@ -686,7 +686,7 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
       view_id: viewId,
       view: await buildAdminView(),
     });
-  });
+  })());
 });
 
 // ─── ADMIN PANEL HELPERS ──────────────────────────────────────────────────────
@@ -839,7 +839,7 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
 
   const viewId = viewResult.view.id;
 
-  waitUntil(async () => {
+  waitUntil((async () => {
     const sql = db.getDb();
 
     const adminCheck = await sql`
@@ -867,7 +867,7 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
       view_id: viewId,
       view: await buildAdminView(),
     });
-  });
+  })());
 });
 
 // ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
