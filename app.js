@@ -1,3 +1,11 @@
+receiver.router.get('/health', (req, res) => {
+  if (typeof res.locals?.waitUntil === 'function') {
+    res.send('waitUntil available');
+  } else {
+    res.send('waitUntil NOT available');
+  }
+});
+
 const config = require('./config.json');
 const { App, ExpressReceiver } = require('@slack/bolt');
 const axios = require('axios');
