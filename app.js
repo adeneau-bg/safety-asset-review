@@ -2,16 +2,14 @@ const config = require('./config.json');
 const { App, ExpressReceiver } = require('@slack/bolt');
 const axios = require('axios');
 
+const { waitUntil } = require('@vercel/functions');
+
 const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
 });
 
 receiver.router.get('/health', (req, res) => {
-  if (typeof res.locals?.waitUntil === 'function') {
-    res.send('waitUntil available');
-  } else {
-    res.send('waitUntil NOT available');
-  }
+  res.send('Bot is alive!');
 });
 
 const app = new App({
@@ -659,32 +657,35 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
   });
 
   const viewId = viewResult.view.id;
-  const sql = db.getDb();
 
-  const adminCheck = await sql`
-    SELECT m.id FROM contact_group_members m
-    JOIN contact_groups g ON g.id = m.group_id
-    WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
-    LIMIT 1
-  `;
+  waitUntil(async () => {
+    const sql = db.getDb();
 
-  if (adminCheck.length === 0) {
+    const adminCheck = await sql`
+      SELECT m.id FROM contact_group_members m
+      JOIN contact_groups g ON g.id = m.group_id
+      WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
+      LIMIT 1
+    `;
+
+    if (adminCheck.length === 0) {
+      await client.views.update({
+        view_id: viewId,
+        view: {
+          type: 'modal',
+          callback_id: 'admin_panel',
+          title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+          close: { type: 'plain_text', text: 'Close' },
+          blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
+        },
+      });
+      return;
+    }
+
     await client.views.update({
       view_id: viewId,
-      view: {
-        type: 'modal',
-        callback_id: 'admin_panel',
-        title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-        close: { type: 'plain_text', text: 'Close' },
-        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
-      },
+      view: await buildAdminView(),
     });
-    return;
-  }
-
-  await client.views.update({
-    view_id: viewId,
-    view: await buildAdminView(),
   });
 });
 
@@ -837,32 +838,35 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
   });
 
   const viewId = viewResult.view.id;
-  const sql = db.getDb();
 
-  const adminCheck = await sql`
-    SELECT m.id FROM contact_group_members m
-    JOIN contact_groups g ON g.id = m.group_id
-    WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
-    LIMIT 1
-  `;
+  waitUntil(async () => {
+    const sql = db.getDb();
 
-  if (adminCheck.length === 0) {
+    const adminCheck = await sql`
+      SELECT m.id FROM contact_group_members m
+      JOIN contact_groups g ON g.id = m.group_id
+      WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
+      LIMIT 1
+    `;
+
+    if (adminCheck.length === 0) {
+      await client.views.update({
+        view_id: viewId,
+        view: {
+          type: 'modal',
+          callback_id: 'admin_panel',
+          title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+          close: { type: 'plain_text', text: 'Close' },
+          blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
+        },
+      });
+      return;
+    }
+
     await client.views.update({
       view_id: viewId,
-      view: {
-        type: 'modal',
-        callback_id: 'admin_panel',
-        title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-        close: { type: 'plain_text', text: 'Close' },
-        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
-      },
+      view: await buildAdminView(),
     });
-    return;
-  }
-
-  await client.views.update({
-    view_id: viewId,
-    view: await buildAdminView(),
   });
 });
 
