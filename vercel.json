@@ -12,10 +12,14 @@
     { "src": "/api/process-pending", "dest": "api/process-pending.js" },
     { "src": "/(.*)", "dest": "app.js" }
   ],
-  "crons": [
+"crons": [
   {
     "path": "/api/process-pending",
     "schedule": "* * * * *"
+  },
+  {
+    "path": "/health",
+    "schedule": "*/5 * * * *"
   }
 ]
 }

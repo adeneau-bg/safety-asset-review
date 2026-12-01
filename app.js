@@ -6,7 +6,7 @@ const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
 });
 
-receiver.router.get('/test', (req, res) => {
+receiver.router.get('/health', (req, res) => {
   res.send('Bot is alive!');
 });
 
