@@ -1,9 +1,7 @@
-const config = require('./config.json');
 const { App, ExpressReceiver } = require('@slack/bolt');
 const axios = require('axios');
-const { Pool, neonConfig } = require('@neondatabase/serverless');
-const ws = require('ws');
-neonConfig.webSocketConstructor = ws;
+const fs = require('fs');
+const path = require('path');
 
 const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
@@ -18,223 +16,512 @@ const app = new App({
   receiver,
 });
 
-const db = require('./api/db-helpers');
+// ─── CONFIG HELPERS ───────────────────────────────────────────────────────────
+const getConfig = () => {
+  delete require.cache[require.resolve('./config.json')];
+  return require('./config.json');
+};
 
-// ─── DB HELPER ───────────────────────────────────────────────────────────────
-const getPool = () => new Pool({ connectionString: process.env.DATABASE_URL });
+const isAdmin = (userId) => {
+  const config = getConfig();
+  // Check adminUsers array
+  if (config.adminUsers?.includes(userId)) return true;
+  // Also check admin groups
+  const adminGroups = config.groups?.admin || [];
+  return adminGroups.some(g => g.members?.some(m => m.id === userId));
+};
 
-// ─── APP HOME ─────────────────────────────────────────────────────────────────
-app.event('app_home_opened', async ({ event, client }) => {
-  const userId = event.user;
-  const pool = getPool();
+const getAllApproverIds = () => {
+  const config = getConfig();
+  const ids = new Set();
+  const safetyGroups = config.groups?.safety_contact || [];
+  const droneGroups  = config.groups?.drone_approver || [];
+  [...safetyGroups, ...droneGroups].forEach(g => {
+    g.members?.forEach(m => ids.add(m.id));
+  });
+  return [...ids];
+};
 
-  try {
-    const isAdmin = await db.isAdmin(userId);
+// ─── GITHUB CONFIG UPDATE ─────────────────────────────────────────────────────
+const updateConfig = async (newConfig) => {
+  const content = Buffer.from(JSON.stringify(newConfig, null, 2)).toString('base64');
 
-    const { rows: groups } = await pool.query(`
-      SELECT g.id, g.label, g.type, COUNT(m.id)::int as member_count
-      FROM contact_groups g
-      LEFT JOIN contact_group_members m ON m.group_id = g.id
-      GROUP BY g.id
-      ORDER BY g.type, g.label
-    `);
-    await pool.end();
+  // Get current SHA
+  const shaRes = await axios.get(
+    'https://api.github.com/repos/adeneau-bg/safety-asset-review/contents/config.json',
+    { headers: { Authorization: `token ${process.env.GITHUB_TOKEN}` } }
+  );
+  const sha = shaRes.data.sha;
 
-    const safetyGroups = groups.filter(g => g.type === 'safety_contact');
-    const droneGroups  = groups.filter(g => g.type === 'drone_approver');
-    const adminGroups  = groups.filter(g => g.type === 'admin');
+  // Push update
+  await axios.put(
+    'https://api.github.com/repos/adeneau-bg/safety-asset-review/contents/config.json',
+    {
+      message: 'Update contacts via Slack App Home',
+      content,
+      sha,
+    },
+    { headers: { Authorization: `token ${process.env.GITHUB_TOKEN}` } }
+  );
+};
 
-    const buildGroupBlocks = (groups, type) => {
-      if (groups.length === 0) {
-        return [{ type: 'section', text: { type: 'mrkdwn', text: '_No groups yet_' } }];
+// ─── BUILD HOME VIEW ──────────────────────────────────────────────────────────
+const buildHomeView = (userId) => {
+  const config = getConfig();
+  const admin  = isAdmin(userId);
+
+  const safetyGroups = config.groups?.safety_contact || [];
+  const droneGroups  = config.groups?.drone_approver || [];
+  const adminGroups  = config.groups?.admin || [];
+
+  const buildGroupBlocks = (groups, type) => {
+    if (groups.length === 0) {
+      return [{ type: 'section', text: { type: 'mrkdwn', text: '_No groups yet_' } }];
+    }
+    return groups.map(g => ({
+      type: 'section',
+      text: { type: 'mrkdwn', text: `*${g.label}*${g.members?.length > 0 ? `\n${g.members.map(m => `<@${m.id}>`).join('  ')}` : '\n_No members_'}` },
+      ...(admin ? {
+        accessory: {
+          type: 'overflow',
+          action_id: `group_action_${g.id}`,
+          options: [
+            { text: { type: 'plain_text', text: '👥 Manage members' }, value: `members_${g.id}_${type}` },
+            { text: { type: 'plain_text', text: '✏️ Rename' },          value: `rename_${g.id}_${type}` },
+            { text: { type: 'plain_text', text: '🗑️ Delete group' },    value: `delete_${g.id}_${type}` },
+          ],
+        }
+      } : {}),
+    }));
+  };
+
+  const blocks = [
+    {
+      type: 'header',
+      text: { type: 'plain_text', text: '🛡️ Safety Asset Review', emoji: true },
+    },
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: 'Use `/safetyapprove` to submit assets for review.' },
+    },
+    { type: 'divider' },
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*Safety Contact Groups*' },
+      ...(admin ? {
+        accessory: {
+          type: 'button',
+          action_id: 'add_group_safety_contact',
+          text: { type: 'plain_text', text: '+ Add group', emoji: true },
+        }
+      } : {}),
+    },
+    ...buildGroupBlocks(safetyGroups, 'safety_contact'),
+    { type: 'divider' },
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*Drone Approver Groups*' },
+      ...(admin ? {
+        accessory: {
+          type: 'button',
+          action_id: 'add_group_drone_approver',
+          text: { type: 'plain_text', text: '+ Add group', emoji: true },
+        }
+      } : {}),
+    },
+    ...buildGroupBlocks(droneGroups, 'drone_approver'),
+    { type: 'divider' },
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*Admin Groups*' },
+      ...(admin ? {
+        accessory: {
+          type: 'button',
+          action_id: 'add_group_admin',
+          text: { type: 'plain_text', text: '+ Add group', emoji: true },
+        }
+      } : {}),
+    },
+    ...buildGroupBlocks(adminGroups, 'admin'),
+  ];
+
+  if (admin) {
+    blocks.push(
+      { type: 'divider' },
+      {
+        type: 'context',
+        elements: [{ type: 'mrkdwn', text: '⚠️ Changes take 1-2 minutes to apply while the app redeploys.' }],
       }
-      return groups.flatMap(g => {
-        const blocks = [{
-          type: 'section',
-          text: { type: 'mrkdwn', text: `*${g.label}* — ${g.member_count} member${g.member_count !== 1 ? 's' : ''}` },
-          ...(isAdmin ? {
-            accessory: {
-              type: 'overflow',
-              action_id: `group_action_${g.id}`,
-              options: [
-                { text: { type: 'plain_text', text: '👥 Manage members' }, value: `members_${g.id}` },
-                { text: { type: 'plain_text', text: '✏️ Rename' },          value: `rename_${g.id}` },
-                { text: { type: 'plain_text', text: '🗑️ Delete group' },    value: `delete_${g.id}` },
-              ],
-            }
-          } : {}),
-        }];
-        return blocks;
-      });
-    };
+    );
+  }
 
-    const blocks = [
-      {
-        type: 'header',
-        text: { type: 'plain_text', text: '🛡️ Safety Asset Review', emoji: true },
-      },
-      {
-        type: 'section',
-        text: { type: 'mrkdwn', text: 'Use `/safetyapprove` to submit assets for safety review.' },
-      },
-      { type: 'divider' },
-      {
-        type: 'section',
-        text: { type: 'mrkdwn', text: '*Safety Contact Groups*' },
-        ...(isAdmin ? {
-          accessory: {
-            type: 'button',
-            action_id: 'add_group_safety_contact',
-            text: { type: 'plain_text', text: '+ Add group', emoji: true },
-          }
-        } : {}),
-      },
-      ...buildGroupBlocks(safetyGroups, 'safety_contact'),
-      { type: 'divider' },
-      {
-        type: 'section',
-        text: { type: 'mrkdwn', text: '*Drone Approver Groups*' },
-        ...(isAdmin ? {
-          accessory: {
-            type: 'button',
-            action_id: 'add_group_drone_approver',
-            text: { type: 'plain_text', text: '+ Add group', emoji: true },
-          }
-        } : {}),
-      },
-      ...buildGroupBlocks(droneGroups, 'drone_approver'),
-      { type: 'divider' },
-      {
-        type: 'section',
-        text: { type: 'mrkdwn', text: '*Admin Groups*' },
-        ...(isAdmin ? {
-          accessory: {
-            type: 'button',
-            action_id: 'add_group_admin',
-            text: { type: 'plain_text', text: '+ Add group', emoji: true },
-          }
-        } : {}),
-      },
-      ...buildGroupBlocks(adminGroups, 'admin'),
-    ];
+  return { type: 'home', blocks };
+};
 
+// ─── APP HOME OPENED ──────────────────────────────────────────────────────────
+app.event('app_home_opened', async ({ event, client }) => {
+  try {
     await client.views.publish({
-      user_id: userId,
-      view: {
-        type: 'home',
-        blocks,
-      },
+      user_id: event.user,
+      view: buildHomeView(event.user),
     });
-
   } catch (err) {
     console.error('app_home_opened error:', err);
-    await pool.end().catch(() => {});
   }
 });
 
-// ─── REFRESH HOME VIEW ────────────────────────────────────────────────────────
-const refreshHome = async (client, userId) => {
-  const pool = getPool();
-  try {
-    const isAdmin = await db.isAdmin(userId);
+// ─── GROUP OVERFLOW ACTIONS ───────────────────────────────────────────────────
+app.action(/^group_action_/, async ({ ack, body, action, client }) => {
+  await ack();
 
-    const { rows: groups } = await pool.query(`
-      SELECT g.id, g.label, g.type, COUNT(m.id)::int as member_count
-      FROM contact_groups g
-      LEFT JOIN contact_group_members m ON m.group_id = g.id
-      GROUP BY g.id
-      ORDER BY g.type, g.label
-    `);
-    await pool.end();
+  const [actionType, groupId, groupType] = action.selected_option.value.split('_');
+  const userId = body.user.id;
 
-    const safetyGroups = groups.filter(g => g.type === 'safety_contact');
-    const droneGroups  = groups.filter(g => g.type === 'drone_approver');
-    const adminGroups  = groups.filter(g => g.type === 'admin');
+  if (!isAdmin(userId)) return;
 
-    const buildGroupBlocks = (groups) => {
-      if (groups.length === 0) {
-        return [{ type: 'section', text: { type: 'mrkdwn', text: '_No groups yet_' } }];
-      }
-      return groups.map(g => ({
-        type: 'section',
-        text: { type: 'mrkdwn', text: `*${g.label}* — ${g.member_count} member${g.member_count !== 1 ? 's' : ''}` },
-        ...(isAdmin ? {
+  const config = getConfig();
+  const groups = config.groups[groupType] || [];
+  const group  = groups.find(g => g.id === groupId);
+  if (!group) return;
+
+  if (actionType === 'members') {
+    const memberBlocks = group.members?.length > 0
+      ? group.members.map(m => ({
+          type: 'section',
+          text: { type: 'mrkdwn', text: `<@${m.id}> (${m.name})` },
           accessory: {
-            type: 'overflow',
-            action_id: `group_action_${g.id}`,
-            options: [
-              { text: { type: 'plain_text', text: '👥 Manage members' }, value: `members_${g.id}` },
-              { text: { type: 'plain_text', text: '✏️ Rename' },          value: `rename_${g.id}` },
-              { text: { type: 'plain_text', text: '🗑️ Delete group' },    value: `delete_${g.id}` },
-            ],
-          }
-        } : {}),
-      }));
-    };
+            type: 'button',
+            action_id: 'remove_member',
+            text: { type: 'plain_text', text: 'Remove', emoji: true },
+            style: 'danger',
+            value: JSON.stringify({ groupId, groupType, memberId: m.id }),
+          },
+        }))
+      : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
 
-    await client.views.publish({
-      user_id: userId,
+    await client.views.open({
+      trigger_id: body.trigger_id,
       view: {
-        type: 'home',
+        type: 'modal',
+        callback_id: 'manage_members_modal',
+        private_metadata: JSON.stringify({ groupId, groupType, adminUserId: userId }),
+        title: { type: 'plain_text', text: group.label.substring(0, 24) },
+        close: { type: 'plain_text', text: 'Close' },
         blocks: [
           {
-            type: 'header',
-            text: { type: 'plain_text', text: '🛡️ Safety Asset Review', emoji: true },
+            type: 'input',
+            block_id: 'new_member_block',
+            optional: true,
+            label: { type: 'plain_text', text: 'Add member' },
+            element: {
+              type: 'users_select',
+              action_id: 'new_member_input',
+              placeholder: { type: 'plain_text', text: 'Select a user...' },
+            },
           },
           {
-            type: 'section',
-            text: { type: 'mrkdwn', text: 'Use `/safetyapprove` to submit assets for safety review.' },
+            type: 'actions',
+            elements: [{
+              type: 'button',
+              action_id: 'add_member_submit',
+              text: { type: 'plain_text', text: 'Add member', emoji: true },
+              value: JSON.stringify({ groupId, groupType }),
+            }],
           },
           { type: 'divider' },
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: '*Safety Contact Groups*' },
-            ...(isAdmin ? {
-              accessory: {
-                type: 'button',
-                action_id: 'add_group_safety_contact',
-                text: { type: 'plain_text', text: '+ Add group', emoji: true },
-              }
-            } : {}),
-          },
-          ...buildGroupBlocks(safetyGroups),
-          { type: 'divider' },
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: '*Drone Approver Groups*' },
-            ...(isAdmin ? {
-              accessory: {
-                type: 'button',
-                action_id: 'add_group_drone_approver',
-                text: { type: 'plain_text', text: '+ Add group', emoji: true },
-              }
-            } : {}),
-          },
-          ...buildGroupBlocks(droneGroups),
-          { type: 'divider' },
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: '*Admin Groups*' },
-            ...(isAdmin ? {
-              accessory: {
-                type: 'button',
-                action_id: 'add_group_admin',
-                text: { type: 'plain_text', text: '+ Add group', emoji: true },
-              }
-            } : {}),
-          },
-          ...buildGroupBlocks(adminGroups),
+          { type: 'section', text: { type: 'mrkdwn', text: '*Current members:*' } },
+          ...memberBlocks,
         ],
       },
     });
-  } catch (err) {
-    console.error('refreshHome error:', err);
-    await pool.end().catch(() => {});
-  }
-};
 
-// ─── OPEN MODAL WHEN BUTTON IS CLICKED ──────────────────────────────────────
-app.action('open_safety_modal', async ({ body, ack, client }) => {
+  } else if (actionType === 'rename') {
+    await client.views.open({
+      trigger_id: body.trigger_id,
+      view: {
+        type: 'modal',
+        callback_id: 'rename_group_modal',
+        private_metadata: JSON.stringify({ groupId, groupType, adminUserId: userId }),
+        title: { type: 'plain_text', text: 'Rename Group' },
+        submit: { type: 'plain_text', text: 'Save' },
+        close: { type: 'plain_text', text: 'Cancel' },
+        blocks: [{
+          type: 'input',
+          block_id: 'new_name_block',
+          label: { type: 'plain_text', text: 'Group name' },
+          element: {
+            type: 'plain_text_input',
+            action_id: 'new_name_input',
+            initial_value: group.label,
+          },
+        }],
+      },
+    });
+
+  } else if (actionType === 'delete') {
+    await client.views.open({
+      trigger_id: body.trigger_id,
+      view: {
+        type: 'modal',
+        callback_id: 'delete_group_modal',
+        private_metadata: JSON.stringify({ groupId, groupType, adminUserId: userId }),
+        title: { type: 'plain_text', text: 'Delete Group' },
+        submit: { type: 'plain_text', text: 'Yes, delete' },
+        close: { type: 'plain_text', text: 'Cancel' },
+        blocks: [{
+          type: 'section',
+          text: { type: 'mrkdwn', text: `Are you sure you want to delete *${group.label}*?` },
+        }],
+      },
+    });
+  }
+});
+
+// ─── ADD GROUP BUTTONS ────────────────────────────────────────────────────────
+app.action(/^add_group_(safety_contact|drone_approver|admin)$/, async ({ ack, body, action, client }) => {
+  await ack();
+  if (!isAdmin(body.user.id)) return;
+
+  const groupType = action.action_id.replace('add_group_', '');
+
+  await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'add_group_modal',
+      private_metadata: JSON.stringify({ groupType, adminUserId: body.user.id }),
+      title: { type: 'plain_text', text: 'Add Group' },
+      submit: { type: 'plain_text', text: 'Create' },
+      close: { type: 'plain_text', text: 'Cancel' },
+      blocks: [{
+        type: 'input',
+        block_id: 'group_name_block',
+        label: { type: 'plain_text', text: 'Group name' },
+        element: {
+          type: 'plain_text_input',
+          action_id: 'group_name_input',
+          placeholder: { type: 'plain_text', text: 'e.g. Georgia: Mission Critical' },
+        },
+      }],
+    },
+  });
+});
+
+// ─── ADD GROUP SUBMIT ─────────────────────────────────────────────────────────
+app.view('add_group_modal', async ({ ack, body, view, client }) => {
+  await ack();
+  const { groupType, adminUserId } = JSON.parse(view.private_metadata);
+  const label = view.state.values.group_name_block.group_name_input.value;
+
+  const config = getConfig();
+  const id = `${groupType.substring(0,2)}_${Date.now()}`;
+  config.groups[groupType] = config.groups[groupType] || [];
+  config.groups[groupType].push({ id, label, members: [] });
+
+  try {
+    await updateConfig(config);
+    console.log(`⚙️ Admin ${adminUserId} added group: ${label} (${groupType})`);
+    await client.views.publish({ user_id: adminUserId, view: buildHomeView(adminUserId) });
+  } catch (err) {
+    console.error('Failed to add group:', err);
+  }
+});
+
+// ─── RENAME GROUP SUBMIT ──────────────────────────────────────────────────────
+app.view('rename_group_modal', async ({ ack, body, view, client }) => {
+  await ack();
+  const { groupId, groupType, adminUserId } = JSON.parse(view.private_metadata);
+  const newLabel = view.state.values.new_name_block.new_name_input.value;
+
+  const config = getConfig();
+  const group  = config.groups[groupType]?.find(g => g.id === groupId);
+  if (group) group.label = newLabel;
+
+  try {
+    await updateConfig(config);
+    console.log(`⚙️ Admin ${adminUserId} renamed group ${groupId} to: ${newLabel}`);
+    await client.views.publish({ user_id: adminUserId, view: buildHomeView(adminUserId) });
+  } catch (err) {
+    console.error('Failed to rename group:', err);
+  }
+});
+
+// ─── DELETE GROUP SUBMIT ──────────────────────────────────────────────────────
+app.view('delete_group_modal', async ({ ack, body, view, client }) => {
+  await ack();
+  const { groupId, groupType, adminUserId } = JSON.parse(view.private_metadata);
+
+  const config = getConfig();
+  config.groups[groupType] = config.groups[groupType]?.filter(g => g.id !== groupId) || [];
+
+  try {
+    await updateConfig(config);
+    console.log(`⚙️ Admin ${adminUserId} deleted group ${groupId}`);
+    await client.views.publish({ user_id: adminUserId, view: buildHomeView(adminUserId) });
+  } catch (err) {
+    console.error('Failed to delete group:', err);
+  }
+});
+
+// ─── ADD MEMBER ───────────────────────────────────────────────────────────────
+app.action('add_member_submit', async ({ ack, body, action, client }) => {
+  await ack();
+  const { groupId, groupType } = JSON.parse(action.value);
+  const userId       = body.user.id;
+  const selectedUser = body.view.state.values.new_member_block?.new_member_input?.selected_user;
+
+  if (!selectedUser || !isAdmin(userId)) return;
+
+  try {
+    const userInfo    = await client.users.info({ user: selectedUser });
+    const displayName = userInfo.user?.real_name || selectedUser;
+
+    const config = getConfig();
+    const group  = config.groups[groupType]?.find(g => g.id === groupId);
+    if (!group) return;
+
+    if (!group.members) group.members = [];
+    if (!group.members.find(m => m.id === selectedUser)) {
+      group.members.push({ id: selectedUser, name: displayName });
+    }
+
+    await updateConfig(config);
+    console.log(`⚙️ Admin ${userId} added ${selectedUser} to ${groupId}`);
+
+    // Refresh the members modal
+    const updatedGroup = getConfig().groups[groupType]?.find(g => g.id === groupId);
+    const memberBlocks = updatedGroup.members?.length > 0
+      ? updatedGroup.members.map(m => ({
+          type: 'section',
+          text: { type: 'mrkdwn', text: `<@${m.id}> (${m.name})` },
+          accessory: {
+            type: 'button',
+            action_id: 'remove_member',
+            text: { type: 'plain_text', text: 'Remove', emoji: true },
+            style: 'danger',
+            value: JSON.stringify({ groupId, groupType, memberId: m.id }),
+          },
+        }))
+      : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
+
+    await client.views.update({
+      view_id: body.view.id,
+      view: {
+        type: 'modal',
+        callback_id: 'manage_members_modal',
+        private_metadata: JSON.stringify({ groupId, groupType, adminUserId: userId }),
+        title: { type: 'plain_text', text: updatedGroup.label.substring(0, 24) },
+        close: { type: 'plain_text', text: 'Close' },
+        blocks: [
+          {
+            type: 'input',
+            block_id: 'new_member_block',
+            optional: true,
+            label: { type: 'plain_text', text: 'Add member' },
+            element: {
+              type: 'users_select',
+              action_id: 'new_member_input',
+              placeholder: { type: 'plain_text', text: 'Select a user...' },
+            },
+          },
+          {
+            type: 'actions',
+            elements: [{
+              type: 'button',
+              action_id: 'add_member_submit',
+              text: { type: 'plain_text', text: 'Add member', emoji: true },
+              value: JSON.stringify({ groupId, groupType }),
+            }],
+          },
+          { type: 'divider' },
+          { type: 'section', text: { type: 'mrkdwn', text: '*Current members:*' } },
+          ...memberBlocks,
+        ],
+      },
+    });
+
+    await client.views.publish({ user_id: userId, view: buildHomeView(userId) });
+  } catch (err) {
+    console.error('Failed to add member:', err);
+  }
+});
+
+// ─── REMOVE MEMBER ────────────────────────────────────────────────────────────
+app.action('remove_member', async ({ ack, body, action, client }) => {
+  await ack();
+  const { groupId, groupType, memberId } = JSON.parse(action.value);
+  const userId = body.user.id;
+
+  if (!isAdmin(userId)) return;
+
+  const config = getConfig();
+  const group  = config.groups[groupType]?.find(g => g.id === groupId);
+  if (!group) return;
+
+  group.members = group.members?.filter(m => m.id !== memberId) || [];
+
+  try {
+    await updateConfig(config);
+    console.log(`⚙️ Admin ${userId} removed ${memberId} from ${groupId}`);
+
+    const memberBlocks = group.members?.length > 0
+      ? group.members.map(m => ({
+          type: 'section',
+          text: { type: 'mrkdwn', text: `<@${m.id}> (${m.name})` },
+          accessory: {
+            type: 'button',
+            action_id: 'remove_member',
+            text: { type: 'plain_text', text: 'Remove', emoji: true },
+            style: 'danger',
+            value: JSON.stringify({ groupId, groupType, memberId: m.id }),
+          },
+        }))
+      : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
+
+    await client.views.update({
+      view_id: body.view.id,
+      view: {
+        type: 'modal',
+        callback_id: 'manage_members_modal',
+        private_metadata: JSON.stringify({ groupId, groupType, adminUserId: userId }),
+        title: { type: 'plain_text', text: group.label.substring(0, 24) },
+        close: { type: 'plain_text', text: 'Close' },
+        blocks: [
+          {
+            type: 'input',
+            block_id: 'new_member_block',
+            optional: true,
+            label: { type: 'plain_text', text: 'Add member' },
+            element: {
+              type: 'users_select',
+              action_id: 'new_member_input',
+              placeholder: { type: 'plain_text', text: 'Select a user...' },
+            },
+          },
+          {
+            type: 'actions',
+            elements: [{
+              type: 'button',
+              action_id: 'add_member_submit',
+              text: { type: 'plain_text', text: 'Add member', emoji: true },
+              value: JSON.stringify({ groupId, groupType }),
+            }],
+          },
+          { type: 'divider' },
+          { type: 'section', text: { type: 'mrkdwn', text: '*Current members:*' } },
+          ...memberBlocks,
+        ],
+      },
+    });
+
+    await client.views.publish({ user_id: userId, view: buildHomeView(userId) });
+  } catch (err) {
+    console.error('Failed to remove member:', err);
+  }
+});
+
+// ─── SLASH COMMAND ───────────────────────────────────────────────────────────
+app.command('/safetyapprove', async ({ ack, body, client }) => {
   await ack();
   await client.views.open({
     trigger_id: body.trigger_id,
@@ -247,15 +534,6 @@ app.action(/^contact_\d+$/, async ({ ack }) => {
   await ack();
 });
 
-// ─── SLASH COMMAND ───────────────────────────────────────────────────────────
-app.command('/safetyapprove', async ({ ack, body, client }) => {
-  await ack();
-  await client.views.open({
-    trigger_id: body.trigger_id,
-    view: buildModal(),
-  });
-});
-
 // ─── HANDLE CANCEL BUTTON ────────────────────────────────────────────────────
 app.action('cancel_submission', async ({ ack, body, client }) => {
   await ack();
@@ -264,20 +542,12 @@ app.action('cancel_submission', async ({ ack, body, client }) => {
   const metadata = body.message.metadata?.event_payload;
 
   if (!metadata) {
-    await client.chat.postEphemeral({
-      channel: body.channel.id,
-      user: reviewer,
-      text: '⛔ Could not find submission data to cancel.',
-    });
+    await client.chat.postEphemeral({ channel: body.channel.id, user: reviewer, text: '⛔ Could not find submission data to cancel.' });
     return;
   }
 
   if (reviewer !== metadata.submitter_id) {
-    await client.chat.postEphemeral({
-      channel: body.channel.id,
-      user: reviewer,
-      text: '⛔ Only the person who submitted this request can cancel it.',
-    });
+    await client.chat.postEphemeral({ channel: body.channel.id, user: reviewer, text: '⛔ Only the person who submitted this request can cancel it.' });
     return;
   }
 
@@ -290,12 +560,10 @@ app.action('cancel_submission', async ({ ack, body, client }) => {
       title: { type: 'plain_text', text: '🚫 Cancel Submission' },
       submit: { type: 'plain_text', text: 'Yes, cancel it' },
       close: { type: 'plain_text', text: 'Go back' },
-      blocks: [
-        {
-          type: 'section',
-          text: { type: 'mrkdwn', text: `Are you sure you want to cancel the submission for *${metadata.project_name}*? This cannot be undone.` },
-        },
-      ],
+      blocks: [{
+        type: 'section',
+        text: { type: 'mrkdwn', text: `Are you sure you want to cancel the submission for *${metadata.project_name}*? This cannot be undone.` },
+      }],
     },
   });
 });
@@ -311,28 +579,16 @@ app.view('cancel_confirm_submit', async ({ ack, body, view, client }) => {
 
   if (channel_messages) {
     for (const ts of channel_messages) {
-      try {
-        await client.chat.delete({ channel: channel_id, ts });
-      } catch (err) {
-        console.error(`Failed to delete channel message ${ts}:`, err);
-      }
+      try { await client.chat.delete({ channel: channel_id, ts }); } catch (err) { console.error(`Failed to delete channel message ${ts}:`, err); }
     }
   } else if (channel_ts) {
-    try {
-      await client.chat.delete({ channel: channel_id, ts: channel_ts });
-    } catch (err) {
-      console.error(`Failed to delete channel buttons message:`, err);
-    }
+    try { await client.chat.delete({ channel: channel_id, ts: channel_ts }); } catch (err) { console.error('Failed to delete channel buttons message:', err); }
   }
 
   for (const { dmChannelId, messages } of dms) {
     if (messages) {
       for (const ts of messages) {
-        try {
-          await client.chat.delete({ channel: dmChannelId, ts });
-        } catch (err) {
-          console.error(`Failed to delete DM message ${ts} in ${dmChannelId}:`, err);
-        }
+        try { await client.chat.delete({ channel: dmChannelId, ts }); } catch (err) { console.error(`Failed to delete DM message ${ts}:`, err); }
       }
     }
   }
@@ -343,16 +599,9 @@ app.view('cancel_confirm_submit', async ({ ack, body, view, client }) => {
         channel: metadata.confirm_dm_channel,
         ts: metadata.confirm_dm_ts,
         text: `🚫 Your safety review request for *${project_name}* has been cancelled.`,
-        blocks: [
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: `🚫 Your safety review request for *${project_name}* has been cancelled.` },
-          },
-        ],
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `🚫 Your safety review request for *${project_name}* has been cancelled.` } }],
       });
-    } catch (err) {
-      console.error('Failed to update confirmation DM:', err);
-    }
+    } catch (err) { console.error('Failed to update confirmation DM:', err); }
   }
 });
 
@@ -365,73 +614,51 @@ app.action(/^(approved|not_approved|drone_approved|drone_not_approved)$/, async 
   const messageTs = body.message.ts;
   const reviewer  = body.user.id;
 
-  const authorizedUserIds = await db.getAllApproverIds();
-  const authorizedUsers = new Set(authorizedUserIds);
+  const authorizedUsers = new Set(getAllApproverIds());
 
   if (!authorizedUsers.has(reviewer)) {
-    console.log(`⛔ Unauthorized approval attempt by ${reviewer}`);
-    await client.chat.postEphemeral({
-      channel: channelId,
-      user: reviewer,
-      text: `⛔ You're not authorized to approve or reject safety asset submissions.`,
-    });
+    await client.chat.postEphemeral({ channel: channelId, user: reviewer, text: `⛔ You're not authorized to approve or reject safety asset submissions.` });
     return;
   }
 
   let metadata = body.message.metadata?.event_payload;
-
   if (!metadata) {
     try {
-      const freshMsg = await client.conversations.history({
-        channel: body.channel.id,
-        latest: body.message.ts,
-        limit: 1,
-        inclusive: true,
-      });
+      const freshMsg = await client.conversations.history({ channel: body.channel.id, latest: body.message.ts, limit: 1, inclusive: true });
       metadata = freshMsg.messages?.[0]?.metadata?.event_payload;
-    } catch (err) {
-      console.error('Failed to fetch fresh metadata:', err);
-    }
+    } catch (err) { console.error('Failed to fetch fresh metadata:', err); }
   }
 
   const titles = {
-    approved:          { title: '✅ Approve',       label: 'Approving these assets. Add an optional comment:' },
-    not_approved:      { title: '❌ Reject',         label: 'Rejecting these assets. Add an optional comment:' },
-    drone_approved:    { title: '🚁 Drone Approve', label: 'Approving drone content. Add an optional comment:' },
-    drone_not_approved:{ title: '❌ Drone Reject',  label: 'Rejecting drone content. Add an optional comment:' },
+    approved:           { title: '✅ Approve',       label: 'Approving these assets. Add an optional comment:' },
+    not_approved:       { title: '❌ Reject',         label: 'Rejecting these assets. Add an optional comment:' },
+    drone_approved:     { title: '🚁 Drone Approve', label: 'Approving drone content. Add an optional comment:' },
+    drone_not_approved: { title: '❌ Drone Reject',  label: 'Rejecting drone content. Add an optional comment:' },
   };
 
   const { title, label } = titles[actionId];
-  console.log(`🔔 ${reviewer} opening ${actionId} modal`);
 
   await client.views.open({
     trigger_id: body.trigger_id,
     view: {
       type: 'modal',
       callback_id: 'approval_comment_submit',
-      private_metadata: JSON.stringify({
-        action_id: actionId,
-        channel_id: channelId,
-        message_ts: messageTs,
-        original_metadata: metadata,
-      }),
+      private_metadata: JSON.stringify({ action_id: actionId, channel_id: channelId, message_ts: messageTs, original_metadata: metadata }),
       title: { type: 'plain_text', text: title },
       submit: { type: 'plain_text', text: 'Confirm' },
       close: { type: 'plain_text', text: 'Cancel' },
-      blocks: [
-        {
-          type: 'input',
-          block_id: 'comment_block',
-          optional: actionId === 'approved' || actionId === 'drone_approved',
-          label: { type: 'plain_text', text: label },
-          element: {
-            type: 'plain_text_input',
-            action_id: 'comment_input',
-            multiline: true,
-            placeholder: { type: 'plain_text', text: actionId === 'approved' || actionId === 'drone_approved' ? 'Optional comment...' : 'Required — please explain why these assets were not approved.' },
-          },
+      blocks: [{
+        type: 'input',
+        block_id: 'comment_block',
+        optional: actionId === 'approved' || actionId === 'drone_approved',
+        label: { type: 'plain_text', text: label },
+        element: {
+          type: 'plain_text_input',
+          action_id: 'comment_input',
+          multiline: true,
+          placeholder: { type: 'plain_text', text: actionId === 'approved' || actionId === 'drone_approved' ? 'Optional comment...' : 'Required — please explain why these assets were not approved.' },
         },
-      ],
+      }],
     },
   });
 });
@@ -442,8 +669,7 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
 
   const reviewer         = body.user.id;
   const comment          = view.state.values.comment_block?.comment_input?.value || null;
-  const private_metadata = JSON.parse(view.private_metadata);
-  const { action_id, channel_id, message_ts, original_metadata } = private_metadata;
+  const { action_id, channel_id, message_ts, original_metadata } = JSON.parse(view.private_metadata);
 
   const submitterId   = original_metadata?.submitter_id;
   const projectName   = original_metadata?.project_name || 'your project';
@@ -454,116 +680,67 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
   let statusText, dmText, blockId, statusKey;
 
   if (action_id === 'approved') {
-    blockId    = 'action_buttons';
-    statusKey  = 'approval_status';
+    blockId = 'action_buttons'; statusKey = 'approval_status';
     statusText = `✅ *APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
-    dmText     = `✅ Your submission for *${projectName}* was *approved* by <@${reviewer}>.${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText = `✅ Your submission for *${projectName}* was *approved* by <@${reviewer}>.${comment ? `\n💬 _${comment}_` : ''}`;
   } else if (action_id === 'not_approved') {
-    blockId    = 'action_buttons';
-    statusKey  = 'approval_status';
+    blockId = 'action_buttons'; statusKey = 'approval_status';
     statusText = `❌ *NOT APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
-    dmText     = `❌ Your submission for *${projectName}* was *not approved* by <@${reviewer}>. Please review.${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText = `❌ Your submission for *${projectName}* was *not approved* by <@${reviewer}>. Please review.${comment ? `\n💬 _${comment}_` : ''}`;
   } else if (action_id === 'drone_approved') {
-    blockId    = 'drone_action_buttons';
-    statusKey  = 'drone_approval_status';
+    blockId = 'drone_action_buttons'; statusKey = 'drone_approval_status';
     statusText = `🚁 *DRONE APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
-    dmText     = `🚁 Your submission for *${projectName}* received *drone approval* from <@${reviewer}>.${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText = `🚁 Your submission for *${projectName}* received *drone approval* from <@${reviewer}>.${comment ? `\n💬 _${comment}_` : ''}`;
   } else {
-    blockId    = 'drone_action_buttons';
-    statusKey  = 'drone_approval_status';
+    blockId = 'drone_action_buttons'; statusKey = 'drone_approval_status';
     statusText = `❌ *DRONE NOT APPROVED* by <@${reviewer}>${comment ? `\n💬 _${comment}_` : ''}`;
-    dmText     = `❌ Your submission for *${projectName}* was *rejected for drone content* by <@${reviewer}>. Please review.${comment ? `\n💬 _${comment}_` : ''}`;
+    dmText = `❌ Your submission for *${projectName}* was *rejected for drone content* by <@${reviewer}>. Please review.${comment ? `\n💬 _${comment}_` : ''}`;
   }
 
-  console.log(`${statusText.split('\n')[0]} — project: ${projectName} — reviewer: ${reviewer}`);
-
-  let authoritativeDms      = dms;
+  let authoritativeDms = dms;
   let authoritativeMetadata = original_metadata;
 
   if (metaChannelId && metaChannelTs) {
     try {
-      const channelMsg = await client.conversations.history({
-        channel: metaChannelId,
-        latest: metaChannelTs,
-        limit: 1,
-        inclusive: true,
-      });
+      const channelMsg = await client.conversations.history({ channel: metaChannelId, latest: metaChannelTs, limit: 1, inclusive: true });
       if (channelMsg.messages?.[0]?.metadata?.event_payload) {
         authoritativeMetadata = channelMsg.messages[0].metadata.event_payload;
         authoritativeDms = authoritativeMetadata.dms || [];
       }
-    } catch (err) {
-      console.error('Failed to fetch authoritative metadata:', err);
-    }
+    } catch (err) { console.error('Failed to fetch authoritative metadata:', err); }
   }
 
   const updateMessage = async (channel, ts, existingBlocks) => {
     const updated = existingBlocks.filter(b => b.block_id !== blockId && b.block_id !== statusKey);
-    updated.push({
-      type: 'section',
-      block_id: statusKey,
-      text: { type: 'mrkdwn', text: statusText },
-    });
+    updated.push({ type: 'section', block_id: statusKey, text: { type: 'mrkdwn', text: statusText } });
     const updatePayload = { channel, ts, blocks: updated, text: statusText };
     if (authoritativeMetadata) {
-      updatePayload.metadata = {
-        event_type: channel === metaChannelId ? 'safety_review' : 'safety_review_dm',
-        event_payload: authoritativeMetadata,
-      };
+      updatePayload.metadata = { event_type: channel === metaChannelId ? 'safety_review' : 'safety_review_dm', event_payload: authoritativeMetadata };
     }
     await client.chat.update(updatePayload);
   };
 
   try {
-    const clickedMsg = await client.conversations.history({
-      channel: channel_id,
-      latest: message_ts,
-      limit: 1,
-      inclusive: true,
-    });
-    if (clickedMsg.messages?.[0]) {
-      await updateMessage(channel_id, message_ts, clickedMsg.messages[0].blocks || []);
-    }
-  } catch (err) {
-    console.error('Failed to update clicked message:', err);
-  }
+    const clickedMsg = await client.conversations.history({ channel: channel_id, latest: message_ts, limit: 1, inclusive: true });
+    if (clickedMsg.messages?.[0]) await updateMessage(channel_id, message_ts, clickedMsg.messages[0].blocks || []);
+  } catch (err) { console.error('Failed to update clicked message:', err); }
 
   if (metaChannelId && metaChannelTs && channel_id !== metaChannelId) {
     try {
-      const channelMsg = await client.conversations.history({
-        channel: metaChannelId,
-        latest: metaChannelTs,
-        limit: 1,
-        inclusive: true,
-      });
-      if (channelMsg.messages?.[0]) {
-        await updateMessage(metaChannelId, metaChannelTs, channelMsg.messages[0].blocks || []);
-      }
-    } catch (err) {
-      console.error('Failed to update channel message:', err);
-    }
+      const channelMsg = await client.conversations.history({ channel: metaChannelId, latest: metaChannelTs, limit: 1, inclusive: true });
+      if (channelMsg.messages?.[0]) await updateMessage(metaChannelId, metaChannelTs, channelMsg.messages[0].blocks || []);
+    } catch (err) { console.error('Failed to update channel message:', err); }
   }
 
   for (const { dmChannelId, ts } of authoritativeDms) {
     if (channel_id === dmChannelId && message_ts === ts) continue;
     try {
-      const dmMsg = await client.conversations.history({
-        channel: dmChannelId,
-        latest: ts,
-        limit: 1,
-        inclusive: true,
-      });
-      if (dmMsg.messages?.[0]) {
-        await updateMessage(dmChannelId, ts, dmMsg.messages[0].blocks || []);
-      }
-    } catch (err) {
-      console.error(`Failed to update DM for ${dmChannelId}:`, err);
-    }
+      const dmMsg = await client.conversations.history({ channel: dmChannelId, latest: ts, limit: 1, inclusive: true });
+      if (dmMsg.messages?.[0]) await updateMessage(dmChannelId, ts, dmMsg.messages[0].blocks || []);
+    } catch (err) { console.error(`Failed to update DM for ${dmChannelId}:`, err); }
   }
 
-  if (submitterId) {
-    await client.chat.postMessage({ channel: submitterId, text: dmText });
-  }
+  if (submitterId) await client.chat.postMessage({ channel: submitterId, text: dmText });
 });
 
 // ─── HANDLE MODAL SUBMISSION ─────────────────────────────────────────────────
@@ -577,34 +754,26 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   const uploadedFiles = values.file_block?.file_input?.files || [];
 
   const errors = {};
-
-  if (safetyGroups.length === 0 && !isDrone) {
-    errors.safety_contact_block = 'Please select at least one safety contact, or check Drone Content.';
-  }
-
-  if (!assetLink && uploadedFiles.length === 0) {
-    errors.link_block = 'Please provide a link or upload at least one photo or video.';
-  }
+  if (safetyGroups.length === 0 && !isDrone) errors.safety_contact_block = 'Please select at least one safety contact, or check Drone Content.';
+  if (!assetLink && uploadedFiles.length === 0) errors.link_block = 'Please provide a link or upload at least one photo or video.';
 
   if (Object.keys(errors).length > 0) {
     await ack({ response_action: 'errors', errors });
     return;
   }
 
-  const projectName   = values.project_block.project_input.value;
-  const deadline      = values.deadline_block.deadline_input.selected_date;
-  const useCase       = values.use_case_block?.use_case_input?.value || null;
+  const projectName = values.project_block.project_input.value;
+  const deadline    = values.deadline_block.deadline_input.selected_date;
+  const useCase     = values.use_case_block?.use_case_input?.value || null;
 
-  console.log('Attempting database save...');
   try {
-    const pool = getPool();
-    await pool.query(
-      `INSERT INTO submissions (submitter_id, project_name, deadline, safety_groups, is_drone, use_case, asset_link, uploaded_files, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')`,
-      [submitter, projectName, deadline, JSON.stringify(safetyGroups), isDrone, useCase, assetLink, JSON.stringify(uploadedFiles)]
-    );
-    await pool.end();
-    console.log(`✅ Submission saved to database: "${projectName}"`);
+    const { neon } = require('@neondatabase/serverless');
+    const sql = neon(process.env.DATABASE_URL);
+    await sql`
+      INSERT INTO submissions (submitter_id, project_name, deadline, safety_groups, is_drone, use_case, asset_link, uploaded_files, status)
+      VALUES (${submitter}, ${projectName}, ${deadline}, ${JSON.stringify(safetyGroups)}, ${isDrone}, ${useCase}, ${assetLink}, ${JSON.stringify(uploadedFiles)}, 'pending')
+    `;
+    console.log(`✅ Submission saved: "${projectName}"`);
   } catch (err) {
     console.error('Database save failed:', err.message);
   }
@@ -613,362 +782,11 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 });
 
-// ─── GROUP OVERFLOW ACTIONS ───────────────────────────────────────────────────
-app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
-  await ack();
-
-  const [actionType, groupId] = action.selected_option.value.split('_');
-  const userId = body.user.id;
-  const pool = getPool();
-
-  if (actionType === 'members') {
-    const { rows: groupRows } = await pool.query('SELECT * FROM contact_groups WHERE id = $1', [groupId]);
-    const { rows: members }   = await pool.query('SELECT * FROM contact_group_members WHERE group_id = $1 ORDER BY added_at', [groupId]);
-    await pool.end();
-
-    const memberBlocks = members.length > 0
-      ? members.map(m => ({
-          type: 'section',
-          text: { type: 'mrkdwn', text: `<@${m.slack_user_id}>${m.slack_display_name ? ` (${m.slack_display_name})` : ''}` },
-          accessory: {
-            type: 'button',
-            action_id: `remove_member_${m.id}`,
-            text: { type: 'plain_text', text: 'Remove', emoji: true },
-            style: 'danger',
-            value: `${m.id}_${groupId}`,
-          },
-        }))
-      : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
-
-    await client.views.open({
-      trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'manage_members',
-        private_metadata: JSON.stringify({ groupId, adminUserId: userId }),
-        title: { type: 'plain_text', text: groupRows[0].label.substring(0, 24) },
-        close: { type: 'plain_text', text: 'Close' },
-        blocks: [
-          {
-            type: 'input',
-            block_id: 'new_member_block',
-            optional: true,
-            label: { type: 'plain_text', text: 'Add member' },
-            element: {
-              type: 'users_select',
-              action_id: 'new_member_input',
-              placeholder: { type: 'plain_text', text: 'Select a user...' },
-            },
-          },
-          {
-            type: 'actions',
-            elements: [
-              {
-                type: 'button',
-                action_id: 'add_member_submit',
-                text: { type: 'plain_text', text: 'Add member', emoji: true },
-                value: String(groupId),
-              },
-            ],
-          },
-          { type: 'divider' },
-          { type: 'section', text: { type: 'mrkdwn', text: '*Current members:*' } },
-          ...memberBlocks,
-        ],
-      },
-    });
-
-  } else if (actionType === 'rename') {
-    const { rows: groupRows } = await pool.query('SELECT * FROM contact_groups WHERE id = $1', [groupId]);
-    await pool.end();
-    await client.views.open({
-      trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'rename_group_submit',
-        private_metadata: JSON.stringify({ groupId, adminUserId: userId }),
-        title: { type: 'plain_text', text: 'Rename Group' },
-        submit: { type: 'plain_text', text: 'Save' },
-        close: { type: 'plain_text', text: 'Cancel' },
-        blocks: [
-          {
-            type: 'input',
-            block_id: 'new_name_block',
-            label: { type: 'plain_text', text: 'Group name' },
-            element: {
-              type: 'plain_text_input',
-              action_id: 'new_name_input',
-              initial_value: groupRows[0].label,
-            },
-          },
-        ],
-      },
-    });
-
-  } else if (actionType === 'delete') {
-    const { rows: groupRows } = await pool.query('SELECT * FROM contact_groups WHERE id = $1', [groupId]);
-    await pool.end();
-    await client.views.open({
-      trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'delete_group_submit',
-        private_metadata: JSON.stringify({ groupId, adminUserId: userId }),
-        title: { type: 'plain_text', text: 'Delete Group' },
-        submit: { type: 'plain_text', text: 'Yes, delete' },
-        close: { type: 'plain_text', text: 'Cancel' },
-        blocks: [
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: `Are you sure you want to delete *${groupRows[0].label}*? All members will be removed.` },
-          },
-        ],
-      },
-    });
-  }
-});
-
-// ─── ADD GROUP BUTTONS ────────────────────────────────────────────────────────
-app.action(/^add_group_(safety_contact|drone_approver|admin)$/, async ({ ack, body, action, client }) => {
-  await ack();
-  const groupType = action.action_id.replace('add_group_', '');
-
-  await client.views.open({
-    trigger_id: body.trigger_id,
-    view: {
-      type: 'modal',
-      callback_id: 'add_group_submit',
-      private_metadata: JSON.stringify({ groupType, adminUserId: body.user.id }),
-      title: { type: 'plain_text', text: 'Add Group' },
-      submit: { type: 'plain_text', text: 'Create' },
-      close: { type: 'plain_text', text: 'Cancel' },
-      blocks: [
-        {
-          type: 'input',
-          block_id: 'group_name_block',
-          label: { type: 'plain_text', text: 'Group name' },
-          element: {
-            type: 'plain_text_input',
-            action_id: 'group_name_input',
-            placeholder: { type: 'plain_text', text: 'e.g. Georgia: Mission Critical' },
-          },
-        },
-      ],
-    },
-  });
-});
-
-// ─── ADD GROUP SUBMIT ─────────────────────────────────────────────────────────
-app.view('add_group_submit', async ({ ack, body, view, client }) => {
-  const { groupType, adminUserId } = JSON.parse(view.private_metadata);
-  const label  = view.state.values.group_name_block.group_name_input.value;
-  const pool   = getPool();
-
-  await pool.query('INSERT INTO contact_groups (label, type) VALUES ($1, $2)', [label, groupType]);
-  await db.logAdminAction(adminUserId, 'add_group', { label, type: groupType });
-  await pool.end();
-  console.log(`⚙️ Admin ${adminUserId} added group: ${label} (${groupType})`);
-
-  await ack();
-  await refreshHome(client, adminUserId);
-});
-
-// ─── RENAME GROUP SUBMIT ──────────────────────────────────────────────────────
-app.view('rename_group_submit', async ({ ack, body, view, client }) => {
-  const { groupId, adminUserId } = JSON.parse(view.private_metadata);
-  const newLabel = view.state.values.new_name_block.new_name_input.value;
-  const pool     = getPool();
-
-  await pool.query('UPDATE contact_groups SET label = $1 WHERE id = $2', [newLabel, groupId]);
-  await db.logAdminAction(adminUserId, 'rename_group', { groupId, newLabel });
-  await pool.end();
-  console.log(`⚙️ Admin ${adminUserId} renamed group ${groupId} to: ${newLabel}`);
-
-  await ack();
-  await refreshHome(client, adminUserId);
-});
-
-// ─── DELETE GROUP SUBMIT ──────────────────────────────────────────────────────
-app.view('delete_group_submit', async ({ ack, body, view, client }) => {
-  const { groupId, adminUserId } = JSON.parse(view.private_metadata);
-  const pool = getPool();
-
-  await pool.query('DELETE FROM contact_groups WHERE id = $1', [groupId]);
-  await db.logAdminAction(adminUserId, 'delete_group', { groupId });
-  await pool.end();
-  console.log(`⚙️ Admin ${adminUserId} deleted group ${groupId}`);
-
-  await ack();
-  await refreshHome(client, adminUserId);
-});
-
-// ─── ADD MEMBER ───────────────────────────────────────────────────────────────
-app.action('add_member_submit', async ({ ack, body, action, client }) => {
-  const groupId      = action.value;
-  const userId       = body.user.id;
-  const selectedUser = body.view.state.values.new_member_block?.new_member_input?.selected_user;
-
-  if (!selectedUser) { await ack(); return; }
-
-  const pool = getPool();
-  try {
-    const userInfo    = await client.users.info({ user: selectedUser });
-    const displayName = userInfo.user?.real_name || selectedUser;
-
-    await pool.query(
-      'INSERT INTO contact_group_members (group_id, slack_user_id, slack_display_name) VALUES ($1, $2, $3) ON CONFLICT (group_id, slack_user_id) DO NOTHING',
-      [groupId, selectedUser, displayName]
-    );
-    await db.logAdminAction(userId, 'add_member', { groupId, slackUserId: selectedUser, displayName });
-    await pool.end();
-    console.log(`⚙️ Admin ${userId} added member ${selectedUser} to group ${groupId}`);
-
-    await ack();
-
-    // Refresh members modal
-    const { rows: groupRows } = await (getPool()).query('SELECT * FROM contact_groups WHERE id = $1', [groupId]);
-    const pool2 = getPool();
-    const { rows: members } = await pool2.query('SELECT * FROM contact_group_members WHERE group_id = $1 ORDER BY added_at', [groupId]);
-    await pool2.end();
-
-    const memberBlocks = members.map(m => ({
-      type: 'section',
-      text: { type: 'mrkdwn', text: `<@${m.slack_user_id}>${m.slack_display_name ? ` (${m.slack_display_name})` : ''}` },
-      accessory: {
-        type: 'button',
-        action_id: `remove_member_${m.id}`,
-        text: { type: 'plain_text', text: 'Remove', emoji: true },
-        style: 'danger',
-        value: `${m.id}_${groupId}`,
-      },
-    }));
-
-    await client.views.update({
-      view_id: body.view.id,
-      view: {
-        type: 'modal',
-        callback_id: 'manage_members',
-        private_metadata: JSON.stringify({ groupId, adminUserId: userId }),
-        title: { type: 'plain_text', text: groupRows[0].label.substring(0, 24) },
-        close: { type: 'plain_text', text: 'Close' },
-        blocks: [
-          {
-            type: 'input',
-            block_id: 'new_member_block',
-            optional: true,
-            label: { type: 'plain_text', text: 'Add member' },
-            element: {
-              type: 'users_select',
-              action_id: 'new_member_input',
-              placeholder: { type: 'plain_text', text: 'Select a user...' },
-            },
-          },
-          {
-            type: 'actions',
-            elements: [
-              {
-                type: 'button',
-                action_id: 'add_member_submit',
-                text: { type: 'plain_text', text: 'Add member', emoji: true },
-                value: String(groupId),
-              },
-            ],
-          },
-          { type: 'divider' },
-          { type: 'section', text: { type: 'mrkdwn', text: '*Current members:*' } },
-          ...(memberBlocks.length > 0 ? memberBlocks : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }]),
-        ],
-      },
-    });
-
-    await refreshHome(client, userId);
-  } catch (err) {
-    console.error('Failed to add member:', err);
-    await pool.end().catch(() => {});
-    await ack();
-  }
-});
-
-// ─── REMOVE MEMBER ────────────────────────────────────────────────────────────
-app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
-  const [memberId, groupId] = action.value.split('_');
-  const userId = body.user.id;
-  const pool = getPool();
-
-  await pool.query('DELETE FROM contact_group_members WHERE id = $1', [memberId]);
-  await db.logAdminAction(userId, 'remove_member', { memberId, groupId });
-  await pool.end();
-  console.log(`⚙️ Admin ${userId} removed member ${memberId} from group ${groupId}`);
-
-  await ack();
-
-  // Refresh members modal
-  const pool2 = getPool();
-  const { rows: groupRows } = await pool2.query('SELECT * FROM contact_groups WHERE id = $1', [groupId]);
-  const { rows: members }   = await pool2.query('SELECT * FROM contact_group_members WHERE group_id = $1 ORDER BY added_at', [groupId]);
-  await pool2.end();
-
-  const memberBlocks = members.map(m => ({
-    type: 'section',
-    text: { type: 'mrkdwn', text: `<@${m.slack_user_id}>${m.slack_display_name ? ` (${m.slack_display_name})` : ''}` },
-    accessory: {
-      type: 'button',
-      action_id: `remove_member_${m.id}`,
-      text: { type: 'plain_text', text: 'Remove', emoji: true },
-      style: 'danger',
-      value: `${m.id}_${groupId}`,
-    },
-  }));
-
-  await client.views.update({
-    view_id: body.view.id,
-    view: {
-      type: 'modal',
-      callback_id: 'manage_members',
-      private_metadata: JSON.stringify({ groupId, adminUserId: userId }),
-      title: { type: 'plain_text', text: groupRows[0].label.substring(0, 24) },
-      close: { type: 'plain_text', text: 'Close' },
-      blocks: [
-        {
-          type: 'input',
-          block_id: 'new_member_block',
-          optional: true,
-          label: { type: 'plain_text', text: 'Add member' },
-          element: {
-            type: 'users_select',
-            action_id: 'new_member_input',
-            placeholder: { type: 'plain_text', text: 'Select a user...' },
-          },
-        },
-        {
-          type: 'actions',
-          elements: [
-            {
-              type: 'button',
-              action_id: 'add_member_submit',
-              text: { type: 'plain_text', text: 'Add member', emoji: true },
-              value: String(groupId),
-            },
-          ],
-        },
-        { type: 'divider' },
-        { type: 'section', text: { type: 'mrkdwn', text: '*Current members:*' } },
-        ...(memberBlocks.length > 0 ? memberBlocks : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }]),
-      ],
-    },
-  });
-
-  await refreshHome(client, userId);
-});
-
-// ─── TAG FORMATTER ────────────────────────────────────────────────────────────
-function formatTag(tag, type) {
-  if (type === 'user') return `<@${tag}>`;
-  return `<!subteam^${tag}>`;
-}
-
 // ─── MODAL BUILDER ────────────────────────────────────────────────────────────
 function buildModal() {
+  const config = getConfig();
+  const safetyGroups = config.groups?.safety_contact || [];
+
   return {
     type: 'modal',
     callback_id: 'safety_review_submit',
@@ -981,21 +799,13 @@ function buildModal() {
         block_id: 'project_block',
         label: { type: 'plain_text', text: '1. Project' },
         hint: { type: 'plain_text', text: 'Salesforce lookup coming soon — enter project name for now' },
-        element: {
-          type: 'plain_text_input',
-          action_id: 'project_input',
-          placeholder: { type: 'plain_text', text: 'e.g. Atlanta Medical Center #12345 — Atlanta, GA' },
-        },
+        element: { type: 'plain_text_input', action_id: 'project_input', placeholder: { type: 'plain_text', text: 'e.g. Atlanta Medical Center #12345 — Atlanta, GA' } },
       },
       {
         type: 'input',
         block_id: 'deadline_block',
         label: { type: 'plain_text', text: '2. Response Deadline' },
-        element: {
-          type: 'datepicker',
-          action_id: 'deadline_input',
-          placeholder: { type: 'plain_text', text: 'Select a date' },
-        },
+        element: { type: 'datepicker', action_id: 'deadline_input', placeholder: { type: 'plain_text', text: 'Select a date' } },
       },
       {
         type: 'input',
@@ -1007,9 +817,9 @@ function buildModal() {
           type: 'multi_static_select',
           action_id: 'safety_contact_input',
           placeholder: { type: 'plain_text', text: 'Select safety contacts...' },
-          options: config.safetyContacts.map((c, i) => ({
-            text: { type: 'plain_text', text: c.label },
-            value: String(i),
+          options: safetyGroups.map(g => ({
+            text: { type: 'plain_text', text: g.label },
+            value: g.id,
           })),
         },
       },
@@ -1021,9 +831,7 @@ function buildModal() {
         element: {
           type: 'checkboxes',
           action_id: 'drone_input',
-          options: [
-            { text: { type: 'mrkdwn', text: '🚁  Yes, this was captured with a drone' }, value: 'drone' },
-          ],
+          options: [{ text: { type: 'mrkdwn', text: '🚁  Yes, this was captured with a drone' }, value: 'drone' }],
         },
       },
       {
@@ -1031,35 +839,21 @@ function buildModal() {
         block_id: 'use_case_block',
         label: { type: 'plain_text', text: '5. Use Case' },
         optional: true,
-        element: {
-          type: 'plain_text_input',
-          action_id: 'use_case_input',
-          placeholder: { type: 'plain_text', text: 'Describe how these assets will be used...' },
-          multiline: true,
-        },
+        element: { type: 'plain_text_input', action_id: 'use_case_input', placeholder: { type: 'plain_text', text: 'Describe how these assets will be used...' }, multiline: true },
       },
       {
         type: 'input',
         block_id: 'link_block',
         label: { type: 'plain_text', text: '6. Link to Photos / Video' },
         optional: true,
-        element: {
-          type: 'plain_text_input',
-          action_id: 'link_input',
-          placeholder: { type: 'plain_text', text: 'https://...' },
-        },
+        element: { type: 'plain_text_input', action_id: 'link_input', placeholder: { type: 'plain_text', text: 'https://...' } },
       },
       {
         type: 'input',
         block_id: 'file_block',
         label: { type: 'plain_text', text: '7. Upload Photos / Video' },
         optional: true,
-        element: {
-          type: 'file_input',
-          action_id: 'file_input',
-          filetypes: ['jpg', 'jpeg', 'png', 'gif', 'mp4', 'mov', 'pdf'],
-          max_files: 10,
-        },
+        element: { type: 'file_input', action_id: 'file_input', filetypes: ['jpg', 'jpeg', 'png', 'gif', 'mp4', 'mov', 'pdf'], max_files: 10 },
       },
     ],
   };
@@ -1073,39 +867,21 @@ function buildButtonBlocks(isDrone) {
       type: 'actions',
       block_id: 'action_buttons',
       elements: [
-        {
-          type: 'button',
-          action_id: 'approved',
-          text: { type: 'plain_text', text: '✅ Approve', emoji: true },
-        },
-        {
-          type: 'button',
-          action_id: 'not_approved',
-          text: { type: 'plain_text', text: '❌ Reject', emoji: true },
-        },
+        { type: 'button', action_id: 'approved',     text: { type: 'plain_text', text: '✅ Approve', emoji: true } },
+        { type: 'button', action_id: 'not_approved', text: { type: 'plain_text', text: '❌ Reject',  emoji: true } },
       ],
     },
   ];
-
   if (isDrone) {
     blocks.push({
       type: 'actions',
       block_id: 'drone_action_buttons',
       elements: [
-        {
-          type: 'button',
-          action_id: 'drone_approved',
-          text: { type: 'plain_text', text: '🚁 Drone Approve', emoji: true },
-        },
-        {
-          type: 'button',
-          action_id: 'drone_not_approved',
-          text: { type: 'plain_text', text: '❌ Drone Reject', emoji: true },
-        },
+        { type: 'button', action_id: 'drone_approved',     text: { type: 'plain_text', text: '🚁 Drone Approve', emoji: true } },
+        { type: 'button', action_id: 'drone_not_approved', text: { type: 'plain_text', text: '❌ Drone Reject',  emoji: true } },
       ],
     });
   }
-
   return blocks;
 }
 
