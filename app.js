@@ -844,9 +844,9 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
 
   const viewId = viewResult.view.id;
 
-  waitUntil((async () => {
+  setTimeout(async () => {
     try {
-      console.log('waitUntil started for safetyadmin');
+      console.log('setTimeout started for safetyadmin');
       const { neon } = require('@neondatabase/serverless');
     const sql = neon(process.env.DATABASE_URL);
 
@@ -876,9 +876,9 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
       view: await buildAdminView(),
     });
     } catch (err) {
-      console.error('safetyadmin waitUntil error:', err);
+      console.error('safetyadmin setTimeout error:', err);
     }
-  })());
+  }, 0);
 });
 
 // ─── HANDLE GROUP OVERFLOW ACTIONS───────────────────────────────────────────
