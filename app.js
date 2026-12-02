@@ -3,6 +3,9 @@ const { App, ExpressReceiver } = require('@slack/bolt');
 const axios = require('axios');
 
 const { waitUntil } = require('@vercel/functions');
+const { Pool, neonConfig } = require('@neondatabase/serverless');
+const ws = require('ws');
+neonConfig.webSocketConstructor = ws;
 
 const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
@@ -405,15 +408,15 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 
 // ─── ADMIN PANEL HELPERS ──────────────────────────────────────────────────────
 const buildAdminView = async () => {
-  const { neon } = require('@neondatabase/serverless');
-  const sql = neon(process.env.DATABASE_URL);
-  const groups = await sql`
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const { rows: groups } = await pool.query(`
     SELECT g.id, g.label, g.type, COUNT(m.id)::int as member_count
     FROM contact_groups g
     LEFT JOIN contact_group_members m ON m.group_id = g.id
     GROUP BY g.id
     ORDER BY g.type, g.label
-  `;
+  `);
+  await pool.end();
 
   const safetyGroups = groups.filter(g => g.type === 'safety_contact');
   const droneGroups  = groups.filter(g => g.type === 'drone_approver');
@@ -481,10 +484,11 @@ const buildAdminView = async () => {
 };
 
 const buildMembersView = async (groupId) => {
-  const { neon } = require('@neondatabase/serverless');
-  const sql = neon(process.env.DATABASE_URL);
-  const group   = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
-  const members = await sql`SELECT * FROM contact_group_members WHERE group_id = ${groupId} ORDER BY added_at`;
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const { rows: groupRows } = await pool.query('SELECT * FROM contact_groups WHERE id = $1', [groupId]);
+  const { rows: members } = await pool.query('SELECT * FROM contact_group_members WHERE group_id = $1 ORDER BY added_at', [groupId]);
+  await pool.end();
+  const group = groupRows;
 
   const memberBlocks = members.length > 0
     ? members.map(m => ({
