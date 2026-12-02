@@ -19,7 +19,7 @@
   },
   {
     "path": "/health",
-    "schedule": "*/5 * * * *"
+    "schedule": "* * * * *"
   }
 ]
 }
