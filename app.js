@@ -880,7 +880,7 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
   })());
 });
 
-// ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
+// ─── HANDLE GROUP OVERFLOW ACTIONS───────────────────────────────────────────
 app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
   await ack();
 
