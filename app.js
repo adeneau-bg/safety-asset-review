@@ -622,15 +622,15 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
     (async () => {
       try {
         console.log('safetyadmin: waitUntil started');
-        const { neon } = require('@neondatabase/serverless');
-        const sql = neon(process.env.DATABASE_URL);
-
-        const adminCheck = await sql`
-          SELECT m.id FROM contact_group_members m
-          JOIN contact_groups g ON g.id = m.group_id
-          WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
-          LIMIT 1
-        `;
+        console.log('safetyadmin: creating pool');
+        const pool2 = new Pool({ connectionString: process.env.DATABASE_URL });
+        console.log('safetyadmin: running admin check query');
+        const { rows: adminCheck } = await pool2.query(
+          'SELECT m.id FROM contact_group_members m JOIN contact_groups g ON g.id = m.group_id WHERE g.type = $1 AND m.slack_user_id = $2 LIMIT 1',
+          ['admin', userId]
+        );
+        await pool2.end();
+        console.log('safetyadmin: admin check complete, rows:', adminCheck.length);
 
         if (adminCheck.length === 0) {
           await client.views.update({
