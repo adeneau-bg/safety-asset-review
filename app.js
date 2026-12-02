@@ -618,44 +618,13 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
 
   const viewId = viewResult.view.id;
 
-  waitUntil(
-    (async () => {
-      try {
-        console.log('safetyadmin: waitUntil started');
-        console.log('safetyadmin: creating pool');
-        const pool2 = new Pool({ connectionString: process.env.DATABASE_URL });
-        console.log('safetyadmin: running admin check query');
-        const { rows: adminCheck } = await pool2.query(
-          'SELECT m.id FROM contact_group_members m JOIN contact_groups g ON g.id = m.group_id WHERE g.type = $1 AND m.slack_user_id = $2 LIMIT 1',
-          ['admin', userId]
-        );
-        await pool2.end();
-        console.log('safetyadmin: admin check complete, rows:', adminCheck.length);
-
-        if (adminCheck.length === 0) {
-          await client.views.update({
-            view_id: viewId,
-            view: {
-              type: 'modal',
-              callback_id: 'admin_panel',
-              title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-              close: { type: 'plain_text', text: 'Close' },
-              blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
-            },
-          });
-          return;
-        }
-
-        await client.views.update({
-          view_id: viewId,
-          view: await buildAdminView(),
-        });
-        console.log('safetyadmin: views.update complete');
-      } catch (err) {
-        console.error('safetyadmin waitUntil error:', err);
-      }
-    })()
-  );
+  // Call internal endpoint to do DB work after response is sent
+  const appUrl = process.env.APP_URL;
+  axios.post(`${appUrl}/api/update-admin-panel`, {
+    viewId,
+    userId,
+    secret: process.env.INTERNAL_SECRET,
+  }).catch(err => console.error('Failed to call update-admin-panel:', err.message));
 });
 
 // ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
