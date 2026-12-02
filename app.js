@@ -86,9 +86,9 @@ const buildHomeView = (userId) => {
           type: 'overflow',
           action_id: `group_action_${g.id}`,
           options: [
-            { text: { type: 'plain_text', text: '👥 Manage members' }, value: `members_${g.id}_${type}` },
-            { text: { type: 'plain_text', text: '✏️ Rename' },          value: `rename_${g.id}_${type}` },
-            { text: { type: 'plain_text', text: '🗑️ Delete group' },    value: `delete_${g.id}_${type}` },
+            { text: { type: 'plain_text', text: '👥 Manage members' }, value: JSON.stringify({action:'members',groupId:g.id,groupType:type}) },
+            { text: { type: 'plain_text', text: '✏️ Rename' },          value: JSON.stringify({action:'rename',groupId:g.id,groupType:type}) },
+            { text: { type: 'plain_text', text: '🗑️ Delete group' },    value: JSON.stringify({action:'delete',groupId:g.id,groupType:type}) },
           ],
         }
       } : {}),
@@ -170,11 +170,18 @@ app.event('app_home_opened', async ({ event, client }) => {
   }
 });
 
+// ─── DEBUG: catch all actions ────────────────────────────────────────────────
+app.action(/.*/, async ({ ack, body, action }) => {
+  console.log('ACTION RECEIVED:', action?.action_id, action?.type);
+  await ack();
+});
+
 // ─── GROUP OVERFLOW ACTIONS ───────────────────────────────────────────────────
 app.action(/^group_action_/, async ({ ack, body, action, client }) => {
   await ack();
 
-  const [actionType, groupId, groupType] = action.selected_option.value.split('_');
+  const { action: actionType, groupId, groupType } = JSON.parse(action.selected_option.value);
+  console.log(`group_action triggered: ${actionType} ${groupId} ${groupType} by ${body.user.id}`);
   const userId = body.user.id;
 
   if (!isAdmin(userId)) return;
