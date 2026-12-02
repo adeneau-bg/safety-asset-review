@@ -846,7 +846,8 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
 
   waitUntil((async () => {
     try {
-    const { neon } = require('@neondatabase/serverless');
+      console.log('waitUntil started for safetyadmin');
+      const { neon } = require('@neondatabase/serverless');
     const sql = neon(process.env.DATABASE_URL);
 
     const adminCheck = await sql`
