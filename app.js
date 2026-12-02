@@ -353,242 +353,6 @@ app.view('approval_comment_submit', async ({ ack, body, view, client }) => {
 });
 
 // ─── HANDLE MODAL SUBMISSION ─────────────────────────────────────────────────
-// ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
-app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
-  await ack();
-
-  const [actionType, groupId] = action.selected_option.value.split('_');
-  const userId = body.user.id;
-  const sql = db.getDb();
-
-  if (actionType === 'members') {
-    const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
-    const members = await db.getGroupMembers(groupId);
-
-    const memberBlocks = members.length > 0
-      ? members.map(m => ({
-          type: 'section',
-          text: { type: 'mrkdwn', text: `<@${m.slack_user_id}> ${m.slack_display_name ? `(${m.slack_display_name})` : ''}` },
-          accessory: {
-            type: 'button',
-            action_id: `remove_member_${m.id}`,
-            text: { type: 'plain_text', text: 'Remove', emoji: true },
-            style: 'danger',
-            value: `${m.id}_${groupId}`,
-          },
-        }))
-      : [{ type: 'section', text: { type: 'mrkdwn', text: '_No members yet_' } }];
-
-    await client.views.push({
-      trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'manage_members',
-        private_metadata: String(groupId),
-        title: { type: 'plain_text', text: group[0].label.substring(0, 24) },
-        close: { type: 'plain_text', text: 'Back' },
-        blocks: [
-          {
-            type: 'input',
-            block_id: 'new_member_block',
-            optional: true,
-            label: { type: 'plain_text', text: 'Add member' },
-            element: {
-              type: 'users_select',
-              action_id: 'new_member_input',
-              placeholder: { type: 'plain_text', text: 'Select a user...' },
-            },
-          },
-          {
-            type: 'actions',
-            elements: [
-              {
-                type: 'button',
-                action_id: 'add_member_submit',
-                text: { type: 'plain_text', text: 'Add member', emoji: true },
-                value: String(groupId),
-              },
-            ],
-          },
-          { type: 'divider' },
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: '*Current members:*' },
-          },
-          ...memberBlocks,
-        ],
-      },
-    });
-  } else if (actionType === 'rename') {
-    const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
-    await client.views.push({
-      trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'rename_group_submit',
-        private_metadata: String(groupId),
-        title: { type: 'plain_text', text: 'Rename Group' },
-        submit: { type: 'plain_text', text: 'Save' },
-        close: { type: 'plain_text', text: 'Cancel' },
-        blocks: [
-          {
-            type: 'input',
-            block_id: 'new_name_block',
-            label: { type: 'plain_text', text: 'Group name' },
-            element: {
-              type: 'plain_text_input',
-              action_id: 'new_name_input',
-              initial_value: group[0].label,
-            },
-          },
-        ],
-      },
-    });
-  } else if (actionType === 'delete') {
-    const group = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
-    await client.views.push({
-      trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'delete_group_submit',
-        private_metadata: String(groupId),
-        title: { type: 'plain_text', text: 'Delete Group' },
-        submit: { type: 'plain_text', text: 'Yes, delete' },
-        close: { type: 'plain_text', text: 'Cancel' },
-        blocks: [
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: `Are you sure you want to delete *${group[0].label}*? All members will be removed.` },
-          },
-        ],
-      },
-    });
-  }
-});
-
-// ─── HANDLE ADD GROUP BUTTONS ─────────────────────────────────────────────────
-app.action(/^add_group_(safety_contact|drone_approver|admin)$/, async ({ ack, body, action, client }) => {
-  await ack();
-  const groupType = action.action_id.replace('add_group_', '');
-
-  await client.views.push({
-    trigger_id: body.trigger_id,
-    view: {
-      type: 'modal',
-      callback_id: 'add_group_submit',
-      private_metadata: groupType,
-      title: { type: 'plain_text', text: 'Add Group' },
-      submit: { type: 'plain_text', text: 'Create' },
-      close: { type: 'plain_text', text: 'Cancel' },
-      blocks: [
-        {
-          type: 'input',
-          block_id: 'group_name_block',
-          label: { type: 'plain_text', text: 'Group name' },
-          element: {
-            type: 'plain_text_input',
-            action_id: 'group_name_input',
-            placeholder: { type: 'plain_text', text: 'e.g. Georgia: Mission Critical' },
-          },
-        },
-      ],
-    },
-  });
-});
-
-// ─── HANDLE ADD GROUP SUBMIT ──────────────────────────────────────────────────
-app.view('add_group_submit', async ({ ack, body, view, client }) => {
-  const groupType = view.private_metadata;
-  const label     = view.state.values.group_name_block.group_name_input.value;
-  const userId    = body.user.id;
-  const sql       = db.getDb();
-
-  // Save BEFORE ack
-  await sql`INSERT INTO contact_groups (label, type) VALUES (${label}, ${groupType})`;
-  await db.logAdminAction(userId, 'add_group', { label, type: groupType });
-  console.log(`⚙️ Admin ${userId} added group: ${label} (${groupType})`);
-
-  await ack();
-
-  // Update parent view after ack
-  if (body.view.root_view_id) {
-    await client.views.update({
-      view_id: body.view.root_view_id,
-      view: await buildAdminView(),
-    });
-  }
-});
-
-// ─── HANDLE RENAME GROUP SUBMIT ───────────────────────────────────────────────
-app.view('rename_group_submit', async ({ ack, body, view, client }) => {
-  await ack();
-  const groupId = view.private_metadata;
-  const newLabel = view.state.values.new_name_block.new_name_input.value;
-  const userId = body.user.id;
-  const sql = db.getDb();
-
-  await sql`UPDATE contact_groups SET label = ${newLabel} WHERE id = ${groupId}`;
-  await db.logAdminAction(userId, 'rename_group', { groupId, newLabel });
-
-  console.log(`⚙️ Admin ${userId} renamed group ${groupId} to: ${newLabel}`);
-});
-
-// ─── HANDLE DELETE GROUP SUBMIT ───────────────────────────────────────────────
-app.view('delete_group_submit', async ({ ack, body, view, client }) => {
-  await ack();
-  const groupId = view.private_metadata;
-  const userId = body.user.id;
-  const sql = db.getDb();
-
-  await sql`DELETE FROM contact_groups WHERE id = ${groupId}`;
-  await db.logAdminAction(userId, 'delete_group', { groupId });
-
-  console.log(`⚙️ Admin ${userId} deleted group ${groupId}`);
-});
-
-// ─── HANDLE ADD MEMBER ────────────────────────────────────────────────────────
-app.action('add_member_submit', async ({ ack, body, action, client }) => {
-  await ack();
-
-  const groupId = action.value;
-  const userId = body.user.id;
-  const selectedUser = body.view.state.values.new_member_block?.new_member_input?.selected_user;
-
-  if (!selectedUser) return;
-
-  const sql = db.getDb();
-
-  // Get display name
-  try {
-    const userInfo = await client.users.info({ user: selectedUser });
-    const displayName = userInfo.user?.real_name || selectedUser;
-
-    await sql`
-      INSERT INTO contact_group_members (group_id, slack_user_id, slack_display_name)
-      VALUES (${groupId}, ${selectedUser}, ${displayName})
-      ON CONFLICT (group_id, slack_user_id) DO NOTHING
-    `;
-    await db.logAdminAction(userId, 'add_member', { groupId, slackUserId: selectedUser, displayName });
-    console.log(`⚙️ Admin ${userId} added member ${selectedUser} to group ${groupId}`);
-  } catch (err) {
-    console.error('Failed to add member:', err);
-  }
-});
-
-// ─── HANDLE REMOVE MEMBER ─────────────────────────────────────────────────────
-app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
-  await ack();
-
-  const [memberId, groupId] = action.value.split('_');
-  const userId = body.user.id;
-  const sql = db.getDb();
-
-  await sql`DELETE FROM contact_group_members WHERE id = ${memberId}`;
-  await db.logAdminAction(userId, 'remove_member', { memberId, groupId });
-
-  console.log(`⚙️ Admin ${userId} removed member ${memberId} from group ${groupId}`);
-});
-
 app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   const values    = view.state.values;
   const submitter = body.user.id;
@@ -617,7 +381,6 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   const deadline      = values.deadline_block.deadline_input.selected_date;
   const useCase       = values.use_case_block?.use_case_input?.value || null;
 
-  // Save to database BEFORE ack
   console.log('Attempting database save...');
   try {
     const { neon } = require('@neondatabase/serverless');
@@ -640,63 +403,10 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
   console.log(`📋 New submission: "${projectName}" from ${submitter}`);
 });
 
-app.action('open_admin_panel', async ({ ack, body, client }) => {
-  await ack();
-
-  const userId = body.user.id;
-
-  const viewResult = await client.views.open({
-    trigger_id: body.trigger_id,
-    view: {
-      type: 'modal',
-      callback_id: 'admin_panel',
-      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-      close: { type: 'plain_text', text: 'Close' },
-      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading...' } }],
-    },
-  });
-
-  const viewId = viewResult.view.id;
-
-  waitUntil((async () => {
-    try {
-    const { neon } = require('@neondatabase/serverless');
-    const sql = neon(process.env.DATABASE_URL);
-
-    const adminCheck = await sql`
-      SELECT m.id FROM contact_group_members m
-      JOIN contact_groups g ON g.id = m.group_id
-      WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
-      LIMIT 1
-    `;
-
-    if (adminCheck.length === 0) {
-      await client.views.update({
-        view_id: viewId,
-        view: {
-          type: 'modal',
-          callback_id: 'admin_panel',
-          title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-          close: { type: 'plain_text', text: 'Close' },
-          blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
-        },
-      });
-      return;
-    }
-
-    await client.views.update({
-      view_id: viewId,
-      view: await buildAdminView(),
-    });
-    } catch (err) {
-      console.error('open_admin_panel waitUntil error:', err);
-    }
-  })());
-});
-
 // ─── ADMIN PANEL HELPERS ──────────────────────────────────────────────────────
 const buildAdminView = async () => {
-  const sql = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
   const groups = await sql`
     SELECT g.id, g.label, g.type, COUNT(m.id)::int as member_count
     FROM contact_groups g
@@ -771,9 +481,10 @@ const buildAdminView = async () => {
 };
 
 const buildMembersView = async (groupId) => {
-  const sql = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
   const group   = await sql`SELECT * FROM contact_groups WHERE id = ${groupId}`;
-  const members = await db.getGroupMembers(groupId);
+  const members = await sql`SELECT * FROM contact_group_members WHERE group_id = ${groupId} ORDER BY added_at`;
 
   const memberBlocks = members.length > 0
     ? members.map(m => ({
@@ -825,6 +536,65 @@ const buildMembersView = async (groupId) => {
   };
 };
 
+// ─── HANDLE ADMIN PANEL BUTTON ───────────────────────────────────────────────
+app.action('open_admin_panel', async ({ ack, body, client }) => {
+  await ack();
+
+  const userId = body.user.id;
+
+  const viewResult = await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: 'admin_panel',
+      title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+      close: { type: 'plain_text', text: 'Close' },
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Loading...' } }],
+    },
+  });
+
+  const viewId = viewResult.view.id;
+
+  waitUntil(
+    (async () => {
+      try {
+        console.log('open_admin_panel: waitUntil started');
+        const { neon } = require('@neondatabase/serverless');
+        const sql = neon(process.env.DATABASE_URL);
+
+        const adminCheck = await sql`
+          SELECT m.id FROM contact_group_members m
+          JOIN contact_groups g ON g.id = m.group_id
+          WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
+          LIMIT 1
+        `;
+
+        if (adminCheck.length === 0) {
+          await client.views.update({
+            view_id: viewId,
+            view: {
+              type: 'modal',
+              callback_id: 'admin_panel',
+              title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+              close: { type: 'plain_text', text: 'Close' },
+              blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
+            },
+          });
+          return;
+        }
+
+        await client.views.update({
+          view_id: viewId,
+          view: await buildAdminView(),
+        });
+        console.log('open_admin_panel: views.update complete');
+      } catch (err) {
+        console.error('open_admin_panel waitUntil error:', err);
+      }
+    })()
+  );
+});
+
 // ─── ADMIN SLASH COMMAND ──────────────────────────────────────────────────────
 app.command('/safetyadmin', async ({ ack, body, client }) => {
   await ack();
@@ -844,50 +614,53 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
 
   const viewId = viewResult.view.id;
 
-  setTimeout(async () => {
-    try {
-      console.log('setTimeout started for safetyadmin');
-      const { neon } = require('@neondatabase/serverless');
-    const sql = neon(process.env.DATABASE_URL);
+  waitUntil(
+    (async () => {
+      try {
+        console.log('safetyadmin: waitUntil started');
+        const { neon } = require('@neondatabase/serverless');
+        const sql = neon(process.env.DATABASE_URL);
 
-    const adminCheck = await sql`
-      SELECT m.id FROM contact_group_members m
-      JOIN contact_groups g ON g.id = m.group_id
-      WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
-      LIMIT 1
-    `;
+        const adminCheck = await sql`
+          SELECT m.id FROM contact_group_members m
+          JOIN contact_groups g ON g.id = m.group_id
+          WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
+          LIMIT 1
+        `;
 
-    if (adminCheck.length === 0) {
-      await client.views.update({
-        view_id: viewId,
-        view: {
-          type: 'modal',
-          callback_id: 'admin_panel',
-          title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-          close: { type: 'plain_text', text: 'Close' },
-          blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
-        },
-      });
-      return;
-    }
+        if (adminCheck.length === 0) {
+          await client.views.update({
+            view_id: viewId,
+            view: {
+              type: 'modal',
+              callback_id: 'admin_panel',
+              title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
+              close: { type: 'plain_text', text: 'Close' },
+              blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
+            },
+          });
+          return;
+        }
 
-    await client.views.update({
-      view_id: viewId,
-      view: await buildAdminView(),
-    });
-    } catch (err) {
-      console.error('safetyadmin setTimeout error:', err);
-    }
-  }, 0);
+        await client.views.update({
+          view_id: viewId,
+          view: await buildAdminView(),
+        });
+        console.log('safetyadmin: views.update complete');
+      } catch (err) {
+        console.error('safetyadmin waitUntil error:', err);
+      }
+    })()
+  );
 });
 
-// ─── HANDLE GROUP OVERFLOW ACTIONS───────────────────────────────────────────
+// ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
 app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
   await ack();
 
   const [actionType, groupId] = action.selected_option.value.split('_');
-  const userId = body.user.id;
-  const sql    = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
 
   if (actionType === 'members') {
     const membersView = await buildMembersView(groupId);
@@ -976,18 +749,18 @@ app.action(/^add_group_(safety_contact|drone_approver|admin)$/, async ({ ack, bo
 
 // ─── HANDLE ADD GROUP SUBMIT ──────────────────────────────────────────────────
 app.view('add_group_submit', async ({ ack, body, view, client }) => {
-  await ack();
-
   const groupType = view.private_metadata;
   const label     = view.state.values.group_name_block.group_name_input.value;
   const userId    = body.user.id;
-  const sql       = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
 
   await sql`INSERT INTO contact_groups (label, type) VALUES (${label}, ${groupType})`;
   await db.logAdminAction(userId, 'add_group', { label, type: groupType });
   console.log(`⚙️ Admin ${userId} added group: ${label} (${groupType})`);
 
-  // Update the parent admin panel view with fresh data
+  await ack();
+
   if (body.view.root_view_id) {
     await client.views.update({
       view_id: body.view.root_view_id,
@@ -1001,7 +774,8 @@ app.view('rename_group_submit', async ({ ack, body, view, client }) => {
   const groupId  = view.private_metadata;
   const newLabel = view.state.values.new_name_block.new_name_input.value;
   const userId   = body.user.id;
-  const sql      = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
 
   await sql`UPDATE contact_groups SET label = ${newLabel} WHERE id = ${groupId}`;
   await db.logAdminAction(userId, 'rename_group', { groupId, newLabel });
@@ -1021,7 +795,8 @@ app.view('rename_group_submit', async ({ ack, body, view, client }) => {
 app.view('delete_group_submit', async ({ ack, body, view, client }) => {
   const groupId = view.private_metadata;
   const userId  = body.user.id;
-  const sql     = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
 
   await sql`DELETE FROM contact_groups WHERE id = ${groupId}`;
   await db.logAdminAction(userId, 'delete_group', { groupId });
@@ -1048,7 +823,8 @@ app.action('add_member_submit', async ({ ack, body, action, client }) => {
     return;
   }
 
-  const sql = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
 
   try {
     const userInfo    = await client.users.info({ user: selectedUser });
@@ -1078,7 +854,8 @@ app.action('add_member_submit', async ({ ack, body, action, client }) => {
 app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
   const [memberId, groupId] = action.value.split('_');
   const userId              = body.user.id;
-  const sql                 = db.getDb();
+  const { neon } = require('@neondatabase/serverless');
+  const sql = neon(process.env.DATABASE_URL);
 
   await sql`DELETE FROM contact_group_members WHERE id = ${memberId}`;
   await db.logAdminAction(userId, 'remove_member', { memberId, groupId });
@@ -1091,6 +868,7 @@ app.action(/^remove_member_\d+$/, async ({ ack, body, action, client }) => {
     view: await buildMembersView(groupId),
   });
 });
+
 // ─── TAG FORMATTER ────────────────────────────────────────────────────────────
 function formatTag(tag, type) {
   if (type === 'user') return `<@${tag}>`;
@@ -1191,7 +969,7 @@ function buildModal() {
           max_files: 10,
         },
       },
-            {
+      {
         type: 'actions',
         block_id: 'admin_block',
         elements: [
@@ -1202,7 +980,7 @@ function buildModal() {
           },
         ],
       },
-          ],
+    ],
   };
 }
 
@@ -1249,7 +1027,6 @@ function buildButtonBlocks(isDrone) {
 
   return blocks;
 }
-
 
 // ─── EXPORT ───────────────────────────────────────────────────────────────────
 module.exports = receiver.app;
