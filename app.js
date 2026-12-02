@@ -659,7 +659,9 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
   const viewId = viewResult.view.id;
 
   waitUntil((async () => {
-    const sql = db.getDb();
+    try {
+    const { neon } = require('@neondatabase/serverless');
+    const sql = neon(process.env.DATABASE_URL);
 
     const adminCheck = await sql`
       SELECT m.id FROM contact_group_members m
@@ -840,7 +842,9 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
   const viewId = viewResult.view.id;
 
   waitUntil((async () => {
-    const sql = db.getDb();
+    try {
+    const { neon } = require('@neondatabase/serverless');
+    const sql = neon(process.env.DATABASE_URL);
 
     const adminCheck = await sql`
       SELECT m.id FROM contact_group_members m
