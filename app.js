@@ -688,6 +688,9 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
       view_id: viewId,
       view: await buildAdminView(),
     });
+    } catch (err) {
+      console.error('open_admin_panel waitUntil error:', err);
+    }
   })());
 });
 
@@ -871,6 +874,9 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
       view_id: viewId,
       view: await buildAdminView(),
     });
+    } catch (err) {
+      console.error('safetyadmin waitUntil error:', err);
+    }
   })());
 });
 
