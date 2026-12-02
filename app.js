@@ -558,45 +558,13 @@ app.action('open_admin_panel', async ({ ack, body, client }) => {
   });
 
   const viewId = viewResult.view.id;
+  const appUrl = process.env.APP_URL;
 
-  waitUntil(
-    (async () => {
-      try {
-        console.log('open_admin_panel: waitUntil started');
-        const { neon } = require('@neondatabase/serverless');
-        const sql = neon(process.env.DATABASE_URL);
-
-        const adminCheck = await sql`
-          SELECT m.id FROM contact_group_members m
-          JOIN contact_groups g ON g.id = m.group_id
-          WHERE g.type = 'admin' AND m.slack_user_id = ${userId}
-          LIMIT 1
-        `;
-
-        if (adminCheck.length === 0) {
-          await client.views.update({
-            view_id: viewId,
-            view: {
-              type: 'modal',
-              callback_id: 'admin_panel',
-              title: { type: 'plain_text', text: '⚙️ Manage Contacts' },
-              close: { type: 'plain_text', text: 'Close' },
-              blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '⛔ You don\'t have permission to manage safety contacts.' } }],
-            },
-          });
-          return;
-        }
-
-        await client.views.update({
-          view_id: viewId,
-          view: await buildAdminView(),
-        });
-        console.log('open_admin_panel: views.update complete');
-      } catch (err) {
-        console.error('open_admin_panel waitUntil error:', err);
-      }
-    })()
-  );
+  axios.post(`${appUrl}/api/update-admin-panel`, {
+    viewId,
+    userId,
+    secret: process.env.INTERNAL_SECRET,
+  }).catch(err => console.error('Failed to call update-admin-panel:', err.message));
 });
 
 // ─── ADMIN SLASH COMMAND ──────────────────────────────────────────────────────
@@ -625,7 +593,7 @@ app.command('/safetyadmin', async ({ ack, body, client }) => {
     userId,
     secret: process.env.INTERNAL_SECRET,
   }).catch(err => console.error('Failed to call update-admin-panel:', err.message));
-});
+}););
 
 // ─── HANDLE GROUP OVERFLOW ACTIONS ───────────────────────────────────────────
 app.action(/^group_action_\d+$/, async ({ ack, body, action, client }) => {
