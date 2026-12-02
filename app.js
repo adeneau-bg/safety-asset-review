@@ -597,17 +597,13 @@ app.view('safety_review_submit', async ({ ack, body, view, client }) => {
 
   console.log('Attempting database save...');
   try {
-    const { neon } = require('@neondatabase/serverless');
-    const sql = neon(process.env.DATABASE_URL);
-    await sql`
-      INSERT INTO submissions (
-        submitter_id, project_name, deadline, safety_groups,
-        is_drone, use_case, asset_link, uploaded_files, status
-      ) VALUES (
-        ${submitter}, ${projectName}, ${deadline}, ${JSON.stringify(safetyGroups)},
-        ${isDrone}, ${useCase}, ${assetLink}, ${JSON.stringify(uploadedFiles)}, 'pending'
-      )
-    `;
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO submissions (submitter_id, project_name, deadline, safety_groups, is_drone, use_case, asset_link, uploaded_files, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')`,
+      [submitter, projectName, deadline, JSON.stringify(safetyGroups), isDrone, useCase, assetLink, JSON.stringify(uploadedFiles)]
+    );
+    await pool.end();
     console.log(`✅ Submission saved to database: "${projectName}"`);
   } catch (err) {
     console.error('Database save failed:', err.message);
