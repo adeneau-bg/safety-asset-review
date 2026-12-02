@@ -1,17 +1,22 @@
 {
-  "droneApprovalTag": "U075X393XMG",
-  "droneApprovalType": "user",
-  "safetyContacts": [
-    { "label": "Georgia: Mission Critical",                     "type": "user", "tag": "U075X393XMG" },
-    { "label": "Georgia: Commercial",                           "type": "user", "tag": "U075X393XMG" },
-    { "label": "Georgia: Healthcare",                           "type": "user", "tag": "U075X393XMG" },
-    { "label": "Georgia: Industrial",                           "type": "user", "tag": "U075X393XMG" },
-    { "label": "Central: TN",                                   "type": "user", "tag": "U075X393XMG" },
-    { "label": "Central: Federal",                              "type": "user", "tag": "U075X393XMG" },
-    { "label": "Central: Comms / Healthcare / Corp Svcs",       "type": "user", "tag": "U075X393XMG" },
-    { "label": "Central: Heavy Civil / Industrial / Aerospace", "type": "user", "tag": "U075X393XMG" },
-    { "label": "Florida",                                       "type": "user", "tag": "U075X393XMG" },
-    { "label": "Carolinas",                                     "type": "user", "tag": "U075X393XMG" },
-    { "label": "Texas",                                         "type": "user", "tag": "U075X393XMG" }
-  ]
+  "adminUsers": ["U075X393XMG"],
+  "groups": {
+    "safety_contact": [
+      { "id": "sc_1",  "label": "Georgia: Mission Critical",                     "members": [] },
+      { "id": "sc_2",  "label": "Georgia: Commercial",                           "members": [] },
+      { "id": "sc_3",  "label": "Georgia: Healthcare",                           "members": [] },
+      { "id": "sc_4",  "label": "Georgia: Industrial",                           "members": [] },
+      { "id": "sc_5",  "label": "Central: TN",                                   "members": [] },
+      { "id": "sc_6",  "label": "Central: Federal",                              "members": [] },
+      { "id": "sc_7",  "label": "Central: Comms / Healthcare / Corp Svcs",       "members": [] },
+      { "id": "sc_8",  "label": "Central: Heavy Civil / Industrial / Aerospace", "members": [] },
+      { "id": "sc_9",  "label": "Florida",                                       "members": [] },
+      { "id": "sc_10", "label": "Carolinas",                                     "members": [] },
+      { "id": "sc_11", "label": "Texas",                                         "members": [] }
+    ],
+    "drone_approver": [],
+    "admin": [
+      { "id": "admin_1", "label": "Administrators", "members": [{ "id": "U075X393XMG", "name": "Andrew" }] }
+    ]
+  }
 }
